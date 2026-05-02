@@ -19,8 +19,8 @@ Features:
   <homepage rdf:resource="https://songrec.fossplant.re/" />
   <license rdf:resource="http://usefulinc.com/doap/licenses/gplv3" />
   <support-forum rdf:resource="https://matrix.to/#/#songrec:matrix.org" />
-  <download-page rdf:resource="https://github.com/marin-m/SongRec/releases" />
-  <bug-database rdf:resource="https://github.com/marin-m/SongRec/issues" />
+  <download-page rdf:resource="https://github.com/awsms/SongRec/releases" />
+  <bug-database rdf:resource="https://github.com/awsms/SongRec/issues" />
 
   <programming-language>Rust</programming-language>
   <platform>GTK 4</platform>
@@ -28,8 +28,8 @@ Features:
 
   <repository>
     <GitRepository>
-      <location rdf:resource="https://github.com/marin-m/SongRec.git" />
-      <browse rdf:resource="https://github.com/marin-m/SongRec" />
+      <location rdf:resource="https://github.com/awsms/SongRec.git" />
+      <browse rdf:resource="https://github.com/awsms/SongRec" />
     </GitRepository>
   </repository>
 

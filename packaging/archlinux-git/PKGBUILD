@@ -9,8 +9,8 @@ url='https://songrec.fossplant.re/'
 arch=('x86_64')
 license=('GPL3')
 makedepends=('cargo' 'rust' 'pkgconf' 'git')
-depends=('gtk4' 'libadwaita' 'libsoup3' 'alsa-lib' 'libpulse' 'libpipewire' 'clang' 'openssl' 'ffmpeg')
-source=("$_pkgname::git+https://github.com/marin-m/songrec.git")
+depends=('qt6-base' 'libsoup3' 'alsa-lib' 'libpulse' 'libpipewire' 'clang' 'openssl' 'ffmpeg')
+source=("$_pkgname::git+https://github.com/awsms/SongRec.git")
 sha256sums=('SKIP')
 
 pkgver() {

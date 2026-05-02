@@ -1,27 +1,23 @@
-use adw::prelude::*;
 use chrono::Local;
 use gettextrs::gettext;
 use log::{debug, error, info, trace};
 #[cfg(all(target_os = "linux", feature = "mpris"))]
 use mpris_server::PlaybackStatus;
-use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde_json::json;
-use std::cell::RefCell;
 use std::error::Error;
-use std::rc::Rc;
+use std::ffi::{c_char, c_int, c_void, CString};
+use std::path::PathBuf;
+use std::ptr;
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::core::http_task::http_task;
 use crate::core::logging::Logging;
 use crate::core::microphone_thread::microphone_thread;
+use crate::core::preferences::{Preferences, PreferencesInterface};
 use crate::core::processing_thread::processing_thread;
 use crate::core::thread_messages::{GUIMessage::*, *};
-
-use crate::gui::song_history_interface::FavoritesInterface;
-
-use crate::gui::song_history_interface::{RecognitionHistoryInterface, SongRecordInterface};
-#[cfg(target_os = "linux")]
-use crate::plugins::ksni::SystrayInterface;
+use crate::gui::history_store::{FavoritesStore, RecognitionHistoryStore};
 #[cfg(all(target_os = "linux", feature = "mpris"))]
 use crate::plugins::mpris_player::{get_player, update_song};
 use crate::utils::csv_song_history::SongHistoryRecord;
@@ -29,14 +25,94 @@ use crate::utils::filesystem_operations::{
     clear_cache, obtain_favorites_csv_path, obtain_recognition_history_csv_path,
 };
 
-use crate::core::preferences::{Preferences, PreferencesInterface};
+const RECORDING_OFF: i32 = 0;
+const RECORDING_MICROPHONE: i32 = 1;
+const RECORDING_LOOPBACK: i32 = 2;
 
-use crate::gui::context_menu::ContextMenuUtil;
-use crate::gui::history_entry::HistoryEntry;
-use crate::gui::listed_device::ListedDevice;
+const BOOL_PREF_NOTIFICATIONS: i32 = 0;
+const BOOL_PREF_MPRIS: i32 = 1;
+const BOOL_PREF_SYSTRAY: i32 = 2;
+const BOOL_PREF_NO_DUPLICATES: i32 = 3;
 
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
+const U64_PREF_REQUEST_INTERVAL: i32 = 0;
+const U64_PREF_BUFFER_SIZE: i32 = 1;
+
+#[repr(C)]
+struct QtCallbacks {
+    userdata: *mut c_void,
+    ready: Option<unsafe extern "C" fn(*mut c_void)>,
+    recognize_file: Option<unsafe extern "C" fn(*mut c_void, *const c_char)>,
+    recording_mode_changed: Option<unsafe extern "C" fn(*mut c_void, i32)>,
+    device_selected: Option<unsafe extern "C" fn(*mut c_void, i32)>,
+    refresh_devices: Option<unsafe extern "C" fn(*mut c_void)>,
+    update_bool_preference: Option<unsafe extern "C" fn(*mut c_void, i32, i32)>,
+    update_u64_preference: Option<unsafe extern "C" fn(*mut c_void, i32, u64)>,
+    wipe_history: Option<unsafe extern "C" fn(*mut c_void)>,
+    remove_history: Option<unsafe extern "C" fn(*mut c_void, i32)>,
+    add_favorite: Option<unsafe extern "C" fn(*mut c_void, i32)>,
+    remove_favorite: Option<unsafe extern "C" fn(*mut c_void, i32)>,
+}
+
+#[repr(C)]
+struct QtOptions {
+    initial_recording: i32,
+    notifications_enabled: i32,
+    systray_enabled: i32,
+    mpris_available: i32,
+    mpris_enabled: i32,
+    no_duplicates_enabled: i32,
+    request_interval_secs: u64,
+    buffer_size_secs: u64,
+    icon_path: *const c_char,
+    history_csv_path: *const c_char,
+    favorites_csv_path: *const c_char,
+    version: *const c_char,
+}
+
+#[repr(C)]
+struct QtDevice {
+    display_name: *const c_char,
+    inner_name: *const c_char,
+    is_monitor: i32,
+}
+
+#[repr(C)]
+struct QtRecord {
+    song_name: *const c_char,
+    album: *const c_char,
+    track_key: *const c_char,
+    release_year: *const c_char,
+    genre: *const c_char,
+    recognition_date: *const c_char,
+}
+
+extern "C" {
+    fn songrec_qt_run(callbacks: QtCallbacks, options: QtOptions) -> c_int;
+    fn songrec_qt_quit();
+    fn songrec_qt_show_window();
+    fn songrec_qt_set_busy(busy: i32);
+    fn songrec_qt_set_devices(
+        devices: *const QtDevice,
+        count: usize,
+        selected_index: i32,
+        recording_mode: i32,
+    );
+    fn songrec_qt_set_recording_mode(recording_mode: i32);
+    fn songrec_qt_set_volume(percent: f32);
+    fn songrec_qt_set_network_status(reachable: i32);
+    fn songrec_qt_set_rate_limited(rate_limited: i32);
+    fn songrec_qt_set_result(
+        song_name: *const c_char,
+        album_name: *const c_char,
+        cover_image: *const u8,
+        cover_image_len: usize,
+    );
+    fn songrec_qt_set_history(records: *const QtRecord, count: usize);
+    fn songrec_qt_set_favorites(records: *const QtRecord, count: usize);
+    fn songrec_qt_set_debug_log(log_text: *const c_char);
+    fn songrec_qt_alert(title: *const c_char, body: *const c_char);
+    fn songrec_qt_notify(title: *const c_char, body: *const c_char);
+}
 
 pub fn gui_main(
     log_object: Logging,
@@ -44,25 +120,73 @@ pub fn gui_main(
     input_file: Option<String>,
     enable_mpris_cli: bool,
 ) -> Result<(), Box<dyn Error>> {
-    let app = App::new(log_object);
-    app.run(recording, enable_mpris_cli, input_file);
+    let state = Arc::new(QtGuiState::new(
+        log_object,
+        recording,
+        input_file,
+        enable_mpris_cli,
+    )?);
+
+    let icon_path = cstring_from_path(find_icon_path());
+    let history_csv_path = cstring_from_path(obtain_recognition_history_csv_path()?);
+    let favorites_csv_path = cstring_from_path(obtain_favorites_csv_path()?);
+    let version = safe_cstring(env!("CARGO_PKG_VERSION"));
+
+    let preferences = state.old_preferences.clone();
+    let userdata = Arc::into_raw(state.clone()) as *mut c_void;
+    let callbacks = QtCallbacks {
+        userdata,
+        ready: Some(qt_ready),
+        recognize_file: Some(qt_recognize_file),
+        recording_mode_changed: Some(qt_recording_mode_changed),
+        device_selected: Some(qt_device_selected),
+        refresh_devices: Some(qt_refresh_devices),
+        update_bool_preference: Some(qt_update_bool_preference),
+        update_u64_preference: Some(qt_update_u64_preference),
+        wipe_history: Some(qt_wipe_history),
+        remove_history: Some(qt_remove_history),
+        add_favorite: Some(qt_add_favorite),
+        remove_favorite: Some(qt_remove_favorite),
+    };
+
+    let options = QtOptions {
+        initial_recording: bool_as_i32(recording),
+        notifications_enabled: bool_as_i32(preferences.enable_notifications.unwrap_or(true)),
+        systray_enabled: bool_as_i32(preferences.enable_systray.unwrap_or(false)),
+        mpris_available: bool_as_i32(
+            cfg!(all(target_os = "linux", feature = "mpris")) && enable_mpris_cli,
+        ),
+        mpris_enabled: bool_as_i32(preferences.enable_mpris_v2.unwrap_or(true)),
+        no_duplicates_enabled: bool_as_i32(preferences.no_duplicates.unwrap_or(false)),
+        request_interval_secs: preferences.request_interval_secs_v3.unwrap_or(8),
+        buffer_size_secs: preferences.buffer_size_secs.unwrap_or(12),
+        icon_path: icon_path.as_ptr(),
+        history_csv_path: history_csv_path.as_ptr(),
+        favorites_csv_path: favorites_csv_path.as_ptr(),
+        version: version.as_ptr(),
+    };
+
+    unsafe {
+        songrec_qt_run(callbacks, options);
+        drop(Arc::from_raw(userdata as *const QtGuiState));
+    }
 
     Ok(())
 }
 
-struct App {
-    builder: gtk::Builder,
-
+struct QtGuiState {
     preferences_interface: Arc<Mutex<PreferencesInterface>>,
-    song_history_interface: Rc<RefCell<RecognitionHistoryInterface>>,
-    favorites_interface: Rc<RefCell<FavoritesInterface>>,
     old_preferences: Preferences,
-
-    ctx_selected_item: Rc<RefCell<Option<HistoryEntry>>>,
-    ctx_buffered_log: Rc<RefCell<String>>,
-    #[cfg(target_os = "linux")]
-    ctx_systray_handle: Rc<RefCell<Option<ksni::Handle<SystrayInterface>>>>,
-    ctx_logger_source_id: Rc<RefCell<Option<glib::source::SourceId>>>,
+    history: Mutex<RecognitionHistoryStore>,
+    favorites: Mutex<FavoritesStore>,
+    devices: Mutex<Vec<DeviceListItem>>,
+    selected_device_index: Mutex<Option<usize>>,
+    recording_mode: AtomicI32,
+    initial_recording: bool,
+    backend_started: AtomicBool,
+    enable_mpris_cli: bool,
+    input_file: Mutex<Option<String>>,
+    buffered_log: Mutex<String>,
 
     gui_tx: async_channel::Sender<GUIMessage>,
     gui_rx: async_channel::Receiver<GUIMessage>,
@@ -72,11 +196,16 @@ struct App {
     processing_rx: async_channel::Receiver<ProcessingMessage>,
     http_tx: async_channel::Sender<HTTPMessage>,
     http_rx: async_channel::Receiver<HTTPMessage>,
+    last_result: Mutex<String>,
 }
 
-// #[gtk::template_callbacks(functions)]
-impl App {
-    fn new(log_object: Logging) -> App {
+impl QtGuiState {
+    fn new(
+        log_object: Logging,
+        recording: bool,
+        input_file: Option<String>,
+        enable_mpris_cli: bool,
+    ) -> Result<Self, Box<dyn Error>> {
         let (gui_tx, gui_rx) = async_channel::unbounded();
         let (microphone_tx, microphone_rx) = async_channel::unbounded();
         let (processing_tx, processing_rx) = async_channel::unbounded();
@@ -84,78 +213,28 @@ impl App {
 
         log_object.connect_to_gui_logger(gui_tx.clone());
 
-        Self::load_resources();
+        let preferences_interface = PreferencesInterface::new();
+        let old_preferences = preferences_interface.preferences.clone();
 
-        let ctx_selected_item: Rc<RefCell<Option<HistoryEntry>>> = Rc::new(RefCell::new(None));
-        let ctx_buffered_log: Rc<RefCell<String>> = Rc::new(RefCell::new(String::new()));
-        let ctx_logger_source_id: Rc<RefCell<Option<glib::source::SourceId>>> =
-            Rc::new(RefCell::new(None));
-
-        let history_list_store: gio::ListStore = gio::ListStore::new::<HistoryEntry>();
-        let song_history_interface = Rc::new(RefCell::new(
-            RecognitionHistoryInterface::new(
-                history_list_store.clone(),
-                obtain_recognition_history_csv_path,
-            )
-            .unwrap(),
-        ));
-
-        let favorites_list_store = gio::ListStore::new::<HistoryEntry>();
-        let favorites_interface = Rc::new(RefCell::new(
-            FavoritesInterface::new(favorites_list_store.clone(), obtain_favorites_csv_path)
-                .unwrap(),
-        ));
-
-        let builder = gtk::Builder::new();
-
-        let builder_scope = gtk::BuilderRustScope::new();
-        // Self::add_callbacks_to_scope(&scope);
-        builder.set_scope(Some(&builder_scope));
-
-        Self::setup_callbacks(
-            microphone_tx.clone(),
-            gui_tx.clone(),
-            builder.clone(),
-            builder_scope,
-            favorites_interface.clone(),
-            ctx_selected_item.clone(),
-        );
-        builder
-            .add_from_resource("/re/fossplant/songrec/interface.ui")
-            .unwrap();
-
-        let history_selection: gtk::SingleSelection = builder.object("history_selection").unwrap();
-        history_selection.set_model(Some(&history_list_store));
-
-        let favorites_selection: gtk::SingleSelection =
-            builder.object("favorites_selection").unwrap();
-        favorites_selection.set_model(Some(&favorites_list_store));
-
-        let preferences_interface: PreferencesInterface = PreferencesInterface::new();
-        let old_preferences: Preferences = preferences_interface.preferences.clone();
-        let preferences_interface = Arc::new(Mutex::new(preferences_interface));
-
-        let buffer_size_value: gtk::Adjustment = builder.object("buffer_size_value").unwrap();
-        buffer_size_value.set_value(old_preferences.buffer_size_secs.unwrap() as f64);
-
-        let request_interval_value: gtk::Adjustment = builder.object("interval_value").unwrap();
-        request_interval_value.set_value(old_preferences.request_interval_secs_v3.unwrap() as f64);
-
-        App {
-            builder,
-
-            song_history_interface,
-            favorites_interface,
-            preferences_interface,
+        Ok(QtGuiState {
+            preferences_interface: Arc::new(Mutex::new(preferences_interface)),
             old_preferences,
-
-            #[cfg(target_os = "linux")]
-            ctx_systray_handle: Rc::new(RefCell::new(None)),
-
-            ctx_selected_item,
-            ctx_buffered_log,
-            ctx_logger_source_id,
-
+            history: Mutex::new(RecognitionHistoryStore::new(
+                obtain_recognition_history_csv_path,
+            )?),
+            favorites: Mutex::new(FavoritesStore::new(obtain_favorites_csv_path)?),
+            devices: Mutex::new(Vec::new()),
+            selected_device_index: Mutex::new(None),
+            recording_mode: AtomicI32::new(if recording {
+                RECORDING_MICROPHONE
+            } else {
+                RECORDING_OFF
+            }),
+            initial_recording: recording,
+            backend_started: AtomicBool::new(false),
+            enable_mpris_cli,
+            input_file: Mutex::new(input_file),
+            buffered_log: Mutex::new(String::new()),
             gui_tx,
             gui_rx,
             microphone_tx,
@@ -164,476 +243,18 @@ impl App {
             processing_rx,
             http_tx,
             http_rx,
-        }
+            last_result: Mutex::new(String::new()),
+        })
     }
 
-    fn load_resources() {
-        gio::resources_register_include!("compiled.gresource")
-            .expect("Failed to register resources.");
-
-        gtk::init().unwrap();
-
-        if let Some(display) = gdk::Display::default() {
-            let icon_theme = gtk::IconTheme::for_display(&display);
-            icon_theme.add_resource_path("/re/fossplant/songrec/");
+    fn start_backend(self: &Arc<Self>) {
+        if self.backend_started.swap(true, Ordering::SeqCst) {
+            return;
         }
 
-        let css_theme = gtk::CssProvider::new();
-        css_theme.load_from_resource("/re/fossplant/songrec/style.css");
-    }
-
-    fn run(self, set_recording: bool, enable_mpris_cli: bool, input_file: Option<String>) {
-        let application = adw::Application::new(
-            glib::prgname().as_deref(), // Set the DBus ID of the program.
-            gio::ApplicationFlags::HANDLES_OPEN,
-        );
-
-        // => https://gtk-rs.org/gtk-rs-core/git/docs/gio/struct.Application.html
-        // => https://gtk-rs.org/gtk-rs-core/git/docs/gio/prelude/trait.ApplicationExtManual.html#method.run
-        // => https://gtk-rs.org/gtk-rs-core/git/docs/gio/struct.ApplicationFlags.html#associatedconstant.HANDLES_COMMAND_LINE
-
-        // We create a callback for handling files to recognize opened
-        // from the command line or through "xdg-open".
-
-        let processing_tx = self.processing_tx.clone();
-
-        application.connect_open(move |_application, files, _hint| {
-            if !files.is_empty() {
-                if let Some(file_path) = files[0].path() {
-                    let file_path_string = file_path.into_os_string().into_string().unwrap();
-
-                    processing_tx
-                        .try_send(ProcessingMessage::ProcessAudioFile(file_path_string))
-                        .unwrap();
-                }
-            }
-        });
-
-        application.connect_activate(move |application| {
-            let main_window = &application.windows()[0];
-
-            // Raise/highlight the existing window whenever a second
-            // GUI instance is attempted to be launched
-            main_window.present();
-        });
-
-        application.connect_startup(move |application| {
-            self.on_startup(application, set_recording, enable_mpris_cli);
-        });
-
-        if let Some(input_file_string) = input_file {
-            application.run_with_args(&["songrec".to_string(), input_file_string]);
-        } else {
-            application.run_with_args(&["songrec".to_string()]);
-        }
-    }
-
-    fn notify_application_error(
-        preferences_interface: Arc<Mutex<PreferencesInterface>>,
-        label: &str,
-        application: &adw::Application,
-    ) {
-        if preferences_interface
-            .lock()
-            .unwrap()
-            .preferences
-            .enable_notifications
-            == Some(true)
-        {
-            let notification = gio::Notification::new(&gettext("Application error"));
-            notification.set_body(Some(label));
-            notification.set_category(Some("network.error"));
-            application.send_notification(Some("application-error"), &notification);
-        }
-    }
-
-    fn notify_network_error(
-        preferences_interface: Arc<Mutex<PreferencesInterface>>,
-        label: &str,
-        application: &adw::Application,
-        always: bool,
-    ) {
-        if always
-            || preferences_interface
-                .lock()
-                .unwrap()
-                .preferences
-                .enable_notifications
-                == Some(true)
-        {
-            let notification = gio::Notification::new(&gettext("Network error"));
-            notification.set_body(Some(label));
-            notification.set_category(Some("network.error"));
-            application.send_notification(Some("network-error"), &notification);
-        }
-    }
-
-    fn on_startup(
-        &self,
-        application: &adw::Application,
-        set_recording: bool,
-        enable_mpris_cli: bool,
-    ) {
         clear_cache();
-        self.setup_intercom(application, set_recording, enable_mpris_cli);
-        self.setup_actions(application, enable_mpris_cli);
-        #[cfg(target_os = "linux")]
-        if self.old_preferences.enable_systray == Some(true) {
-            let window: adw::ApplicationWindow = self.builder.object("main_window").unwrap();
-            Self::setup_systray(self.ctx_systray_handle.clone(), window, self.gui_tx.clone());
-        }
-        self.setup_context_menus();
-        self.show_window(application);
-    }
-
-    #[cfg(target_os = "linux")]
-    fn setup_systray(
-        ctx_systray_handle: Rc<RefCell<Option<ksni::Handle<SystrayInterface>>>>,
-        window: adw::ApplicationWindow,
-        gui_tx: async_channel::Sender<GUIMessage>,
-    ) {
-        glib::spawn_future_local(async move {
-            if ctx_systray_handle.take().is_none() {
-                match SystrayInterface::try_enable(gui_tx).await {
-                    Ok(handle) => {
-                        *ctx_systray_handle.borrow_mut() = Some(handle);
-                        window.set_hide_on_close(true);
-                    }
-                    Err(err) => {
-                        error!(
-                            "{}: {:?}",
-                            gettext("Unable to enable notification icon"),
-                            err
-                        );
-                    }
-                }
-            }
-        });
-    }
-
-    #[cfg(target_os = "linux")]
-    fn unsetup_systray(
-        ctx_systray_handle: Rc<RefCell<Option<ksni::Handle<SystrayInterface>>>>,
-        window: adw::ApplicationWindow,
-    ) {
-        glib::spawn_future_local(async move {
-            if let Some(handle) = ctx_systray_handle.take() {
-                window.set_hide_on_close(false);
-                *ctx_systray_handle.borrow_mut() = None;
-                SystrayInterface::disable(&handle).await;
-            }
-        });
-    }
-
-    fn setup_context_menus(&self) {
-        ContextMenuUtil::connect_menu_key_actions(
-            self.builder.clone(),
-            self.builder.object("history_view").unwrap(),
-            self.builder.object("history_context_menu").unwrap(),
-            self.ctx_selected_item.clone(),
-            self.favorites_interface.clone(),
-        );
-
-        ContextMenuUtil::connect_menu_key_actions(
-            self.builder.clone(),
-            self.builder.object("favorites_view").unwrap(),
-            self.builder.object("history_context_menu").unwrap(),
-            self.ctx_selected_item.clone(),
-            self.favorites_interface.clone(),
-        );
-
-        ContextMenuUtil::bind_actions(
-            self.builder.object("main_window").unwrap(),
-            self.builder.object("history_context_menu").unwrap(),
-            self.ctx_selected_item.clone(),
-            self.song_history_interface.clone(),
-            self.favorites_interface.clone(),
-        );
-
-        // See:
-        // https://github.com/shartrec/kelpie-flight-planner/blob/a5575a5/src/window/airport_view.rs#L266 (right click)
-        // https://github.com/shartrec/kelpie-flight-planner/blob/a5575a5/src/window/airport_view.rs#L349 (context menu key)
-        // https://discourse.gnome.org/t/adding-a-context-menu-to-a-listview-using-gtk4-rs/19995/5
-    }
-
-    fn setup_callbacks(
-        microphone_tx_shared: async_channel::Sender<MicrophoneMessage>,
-        gui_tx_shared: async_channel::Sender<GUIMessage>,
-        builder_shared: gtk::Builder,
-        builder_scope: gtk::BuilderRustScope,
-        favorites: Rc<RefCell<FavoritesInterface>>,
-        ctx_selected_item: Rc<RefCell<Option<HistoryEntry>>>,
-    ) {
-        let microphone_tx = microphone_tx_shared.clone();
-        let builder = builder_shared.clone();
-
-        builder_scope.add_callback("history_cell_setup_cb", move |values| {
-            let popover_menu: gtk::PopoverMenu = builder.object("history_context_menu").unwrap();
-
-            let builder = builder.clone();
-            let favorites = favorites.clone();
-            let ctx_selected_item = ctx_selected_item.clone();
-
-            let cell = values[1].get::<gtk::ColumnViewCell>().unwrap();
-            /* let column_view = values[0]
-            .get::<gtk::ColumnViewColumn>()
-            .unwrap()
-            .column_view()
-            .unwrap(); */
-
-            let label = gtk::Label::new(None);
-            label.set_xalign(0.0);
-            label.add_css_class("cell_label");
-            cell.set_child(Some(&label));
-
-            ContextMenuUtil::connect_menu_mouse_actions(
-                builder,
-                cell,
-                label,
-                popover_menu,
-                ctx_selected_item,
-                favorites,
-            );
-
-            None
-        });
-
-        builder_scope.add_callback("history_cell_bind_cb", move |values| {
-            let col = values[0].get::<gtk::ColumnViewColumn>().unwrap();
-            let cell = values[1].get::<gtk::ColumnViewCell>().unwrap();
-            let label = cell.child().unwrap().downcast::<gtk::Label>().unwrap();
-            let entry = cell.item().unwrap().downcast::<HistoryEntry>().unwrap();
-            let prop_name = col.id().unwrap();
-
-            let text = match prop_name.as_str() {
-                "song_name" => entry.song_name(),
-                "album" => entry.album().unwrap_or_default(),
-                "recognition_date" => entry.recognition_date(),
-                _ => unreachable!(),
-            };
-            label.set_text(&text);
-            None
-        });
-
-        let builder = builder_shared.clone();
-
-        builder_scope.add_callback("loopback_options_switched", move |_values| {
-            let loopback_switch: adw::SwitchRow = builder.object("loopback_switch").unwrap();
-            let microphone_switch: adw::SwitchRow = builder.object("microphone_switch").unwrap();
-            let device_section: adw::PreferencesGroup =
-                builder.object("input_device_section").unwrap();
-            let g_list_store: gio::ListStore = builder.object("audio_inputs_model").unwrap();
-            let volume_row: adw::PreferencesRow = builder.object("volume_row").unwrap();
-            let volume_gauge: gtk::ProgressBar = builder.object("volume_gauge").unwrap();
-
-            if loopback_switch.is_active() {
-                microphone_switch.set_active(false);
-                device_section.set_visible(true);
-                volume_row.set_visible(true);
-
-                let adw_combo_row: adw::ComboRow = builder.object("audio_inputs").unwrap();
-
-                if let Some(current_device) = adw_combo_row.selected_item() {
-                    let current_device = current_device.downcast::<ListedDevice>().unwrap();
-
-                    if !current_device.is_monitor() {
-                        // Choose a monitor mode device instead
-
-                        for position in 0..g_list_store.n_items() {
-                            let other_device = g_list_store
-                                .item(position)
-                                .unwrap()
-                                .downcast::<ListedDevice>()
-                                .unwrap();
-
-                            if other_device.is_monitor() {
-                                adw_combo_row.set_selected(position);
-                                break;
-                            }
-                        }
-                    } else {
-                        microphone_tx
-                            .try_send(MicrophoneMessage::MicrophoneRecordStop)
-                            .unwrap();
-                        microphone_tx
-                            .try_send(MicrophoneMessage::MicrophoneRecordStart(
-                                current_device.inner_name().to_owned(),
-                            ))
-                            .unwrap();
-                    }
-                }
-            } else if !microphone_switch.is_active() && !loopback_switch.is_active() {
-                device_section.set_visible(false);
-                volume_row.set_visible(false);
-                volume_gauge.set_fraction(0.0);
-                microphone_tx
-                    .try_send(MicrophoneMessage::MicrophoneRecordStop)
-                    .unwrap();
-            }
-
-            None
-        });
-
-        let microphone_tx = microphone_tx_shared.clone();
-        let builder = builder_shared.clone();
-
-        builder_scope.add_callback("microphone_option_switched", move |_values| {
-            let microphone_switch: adw::SwitchRow = builder.object("microphone_switch").unwrap();
-            let loopback_switch: adw::SwitchRow = builder.object("loopback_switch").unwrap();
-            let device_section: adw::PreferencesGroup =
-                builder.object("input_device_section").unwrap();
-            let g_list_store: gio::ListStore = builder.object("audio_inputs_model").unwrap();
-            let volume_row: adw::PreferencesRow = builder.object("volume_row").unwrap();
-            let volume_gauge: gtk::ProgressBar = builder.object("volume_gauge").unwrap();
-
-            if microphone_switch.is_active() {
-                loopback_switch.set_active(false);
-                device_section.set_visible(true);
-                volume_row.set_visible(true);
-
-                let adw_combo_row: adw::ComboRow = builder.object("audio_inputs").unwrap();
-
-                if let Some(current_device) = adw_combo_row.selected_item() {
-                    let current_device = current_device.downcast::<ListedDevice>().unwrap();
-
-                    if current_device.is_monitor() {
-                        // Choose a non-monitor mode device instead
-
-                        for position in 0..g_list_store.n_items() {
-                            let other_device = g_list_store
-                                .item(position)
-                                .unwrap()
-                                .downcast::<ListedDevice>()
-                                .unwrap();
-
-                            if !other_device.is_monitor() {
-                                adw_combo_row.set_selected(position);
-                                break;
-                            }
-                        }
-                    } else {
-                        microphone_tx
-                            .try_send(MicrophoneMessage::MicrophoneRecordStop)
-                            .unwrap();
-                        microphone_tx
-                            .try_send(MicrophoneMessage::MicrophoneRecordStart(
-                                current_device.inner_name().to_owned(),
-                            ))
-                            .unwrap();
-                    }
-                }
-            } else if !microphone_switch.is_active() && !loopback_switch.is_active() {
-                device_section.set_visible(false);
-                volume_row.set_visible(false);
-                volume_gauge.set_fraction(0.0);
-                microphone_tx
-                    .try_send(MicrophoneMessage::MicrophoneRecordStop)
-                    .unwrap();
-            }
-
-            None
-        });
-
-        let microphone_tx = microphone_tx_shared.clone();
-        let gui_tx = gui_tx_shared.clone();
-        let builder = builder_shared.clone();
-
-        builder_scope.add_callback("input_device_switched", move |values| {
-            let microphone_switch: adw::SwitchRow = builder.object("microphone_switch").unwrap();
-            let loopback_switch: adw::SwitchRow = builder.object("loopback_switch").unwrap();
-            let volume_gauge: gtk::ProgressBar = builder.object("volume_gauge").unwrap();
-
-            let combo_row = values[0].get::<adw::ComboRow>().unwrap();
-
-            // Plug the sound
-
-            if let Some(device) = combo_row.selected_item() {
-                let device = device.downcast::<ListedDevice>().unwrap();
-
-                let device_name = device.inner_name();
-                let is_monitor = device.is_monitor();
-
-                if microphone_switch.is_active() && is_monitor {
-                    microphone_switch.set_active(false);
-                    loopback_switch.set_active(true);
-                } else if loopback_switch.is_active() && !is_monitor {
-                    loopback_switch.set_active(false);
-                    microphone_switch.set_active(true);
-                }
-
-                // Save the selected microphone device name so that it is
-                // remembered after relaunching the app
-
-                let mut new_preference = Preferences::new();
-                new_preference.current_device_name = Some(device_name.to_string());
-                gui_tx
-                    .try_send(GUIMessage::UpdatePreference(new_preference))
-                    .unwrap();
-
-                // Should we start recording yet? (will depend of the possible
-                // command line flags of the application)
-
-                if microphone_switch.is_active() || loopback_switch.is_active() {
-                    volume_gauge.set_fraction(0.0);
-                    microphone_tx
-                        .try_send(MicrophoneMessage::MicrophoneRecordStop)
-                        .unwrap();
-                    microphone_tx
-                        .try_send(MicrophoneMessage::MicrophoneRecordStart(
-                            device_name.to_owned(),
-                        ))
-                        .unwrap();
-                }
-            }
-            None
-        });
-
-        let gui_tx = gui_tx_shared.clone();
-
-        builder_scope.add_callback("buffer_size_changed", move |values| {
-            let adjustment = values[0].get::<gtk::Adjustment>().unwrap();
-            debug!("Buffer size set to: {}", adjustment.value());
-            let mut new_preference = Preferences::new();
-            new_preference.buffer_size_secs = Some(adjustment.value() as u64);
-            gui_tx
-                .try_send(GUIMessage::UpdatePreference(new_preference))
-                .unwrap();
-            None
-        });
-
-        let gui_tx = gui_tx_shared.clone();
-
-        builder_scope.add_callback("interval_changed", move |values| {
-            let adjustment = values[0].get::<gtk::Adjustment>().unwrap();
-            debug!("Request interval set to: {}", adjustment.value());
-            let mut new_preference = Preferences::new();
-            new_preference.request_interval_secs_v3 = Some(adjustment.value() as u64);
-            gui_tx
-                .try_send(GUIMessage::UpdatePreference(new_preference))
-                .unwrap();
-            None
-        });
-
-        let builder = builder_shared;
-
-        builder_scope.add_callback("about_dialog_closed", move |_values| {
-            let about_dialog: adw::AboutDialog = builder.object("about_dialog").unwrap();
-            about_dialog.set_visible(false);
-            None
-        });
-    }
-
-    fn setup_intercom(
-        &self,
-        application: &adw::Application,
-        set_recording: bool,
-        _enable_mpris_cli: bool,
-    ) {
-        // Setup communication using threads + smol-rs/async-channel::unbounded listener
-
-        // NOTE: Dropping the removed glib::MainContext from legacy code:
-        // https://discourse.gnome.org/t/help-required-to-migrate-from-dropped-maincontext-channel-api/20922
-        // + https://gtk-rs.org/gtk4-rs/stable/latest/book/main_event_loop.html#how-to-avoid-blocking-the-main-loop
+        self.send_history();
+        self.send_favorites();
 
         let microphone_rx = self.microphone_rx.clone();
         let microphone_tx = self.microphone_tx.clone();
@@ -660,781 +281,701 @@ impl App {
         let http_rx = self.http_rx.clone();
         let gui_tx = self.gui_tx.clone();
         let microphone_tx = self.microphone_tx.clone();
-        glib::spawn_future_local(http_task(http_rx, gui_tx, microphone_tx));
+        spawn_glib_loop(move || http_task(http_rx, gui_tx, microphone_tx));
 
-        let gui_rx = self.gui_rx.clone();
-        let preferences_interface_ptr = self.preferences_interface.clone();
+        let state = self.clone();
+        spawn_glib_loop(move || state.gui_message_loop());
 
-        let old_device_name = self.old_preferences.current_device_name.clone();
+        if let Some(input_file) = self.input_file.lock().unwrap().take() {
+            unsafe { songrec_qt_set_busy(1) };
+            self.processing_tx
+                .try_send(ProcessingMessage::ProcessAudioFile(input_file))
+                .unwrap();
+        }
+    }
 
-        let window: adw::ApplicationWindow = self.builder.object("main_window").unwrap();
-        let systray_setting: adw::SwitchRow = self.builder.object("systray_setting").unwrap();
-        let _mpris_setting: adw::SwitchRow = self.builder.object("mpris_setting").unwrap();
-        let adw_combo_row: adw::ComboRow = self.builder.object("audio_inputs").unwrap();
-        let g_list_store: gio::ListStore = self.builder.object("audio_inputs_model").unwrap();
-        let microphone_switch: adw::SwitchRow = self.builder.object("microphone_switch").unwrap();
-        let recognize_file_row: adw::PreferencesRow =
-            self.builder.object("recognize_file_row").unwrap();
-        let spinner_row: adw::PreferencesRow = self.builder.object("spinner_row").unwrap();
-        let volume_row: adw::PreferencesRow = self.builder.object("volume_row").unwrap();
-        let volume_gauge: gtk::ProgressBar = self.builder.object("volume_gauge").unwrap();
-        let results_section: adw::PreferencesGroup =
-            self.builder.object("results_section").unwrap();
-        let no_network_message: gtk::Label = self.builder.object("no_network_message").unwrap();
-        let rate_limited_message: gtk::Label = self.builder.object("rate_limited_message").unwrap();
-        let results_image: gtk::Image = self.builder.object("results_image").unwrap();
-        let results_label: gtk::Label = self.builder.object("results_label").unwrap();
-        let loopback_switch: adw::SwitchRow = self.builder.object("loopback_switch").unwrap();
-
-        #[cfg(target_os = "linux")]
-        systray_setting.set_visible(true);
-
+    async fn gui_message_loop(self: Arc<Self>) {
         #[cfg(all(target_os = "linux", feature = "mpris"))]
-        _mpris_setting.set_visible(true);
-
-        microphone_switch.set_active(set_recording);
-
-        let song_history_interface = self.song_history_interface.clone();
-        let _old_preferences = self.old_preferences.clone();
-        let ctx_buffered_log = self.ctx_buffered_log.clone();
-        let application = application.clone();
-
-        glib::spawn_future_local(async move {
-            #[cfg(all(target_os = "linux", feature = "mpris"))]
-            let mut mpris_obj = {
-                let player = if _enable_mpris_cli && _old_preferences.enable_mpris_v2 != Some(false)
-                {
+        let mut mpris_obj = {
+            let player =
+                if self.enable_mpris_cli && self.old_preferences.enable_mpris_v2 != Some(false) {
                     let player_maybe = get_player(true).await;
                     if let Some(ref player) = player_maybe {
-                        let application = application.clone();
-                        let window = window.clone();
-                        player.connect_quit(move |_player| {
-                            application.quit();
+                        player.connect_quit(move |_player| unsafe {
+                            songrec_qt_quit();
                         });
-                        player.connect_raise(move |_player| {
-                            window.present();
+                        player.connect_raise(move |_player| unsafe {
+                            songrec_qt_show_window();
                         });
                     }
                     player_maybe
                 } else {
                     None
                 };
-                if _enable_mpris_cli
-                    && _old_preferences.enable_mpris_v2 != Some(false)
-                    && player.is_none()
-                {
-                    println!("{}", gettext("Unable to enable MPRIS support"))
-                }
-                player
-            };
-            #[cfg(all(target_os = "linux", feature = "mpris"))]
-            let mut last_cover_path = None;
-
-            while let Ok(gui_message) = gui_rx.recv().await {
-                if let AppendToLog(log_string) = gui_message {
-                    const MAX_LOG_SIZE: usize = 2 * 1024 * 1024; // 2 MB
-
-                    {
-                        let buffer_ptr: &mut String = &mut ctx_buffered_log.borrow_mut();
-                        buffer_ptr.push_str(&log_string);
-                        if buffer_ptr.len() > MAX_LOG_SIZE {
-                            let to_cut: String = buffer_ptr
-                                .chars()
-                                .take(buffer_ptr.len() - MAX_LOG_SIZE)
-                                .collect();
-                            buffer_ptr.drain(..to_cut.len());
-                        }
-                    }
-                } else {
-                    if let MicrophoneVolumePercent(_) = gui_message {
-                        trace!("Received GUI message: {:?}", gui_message);
-                    } else if let SongRecognized(ref msg) = gui_message {
-                        debug!(
-                            "Received GUI message: SongRecognized({})",
-                            json!({
-                                "artist_name": msg.artist_name,
-                                "album_name": msg.album_name,
-                                "song_name": msg.song_name,
-                                "cover_image": msg.cover_image.as_ref().map(|data| format!("{:02x?}...", &data[..16])),
-                                "track_key": msg.track_key,
-                                "release_year": msg.release_year,
-                                "genre": msg.genre,
-                                "shazam_json": msg.shazam_json,
-                            })
-                        );
-                    } else {
-                        debug!("Received GUI message: {:?}", gui_message);
-                    }
-
-                    match gui_message {
-                        ErrorMessage(_) | NetworkStatus(_) | SongRecognized(_) => {
-                            recognize_file_row.set_sensitive(true);
-                            spinner_row.set_visible(false);
-                        }
-                        _ => {}
-                    }
-
-                    match gui_message {
-                        UpdatePreference(new_preference) => {
-                            preferences_interface_ptr
-                                .lock()
-                                .unwrap()
-                                .update(new_preference);
-                            #[cfg(all(target_os = "linux", feature = "mpris"))]
-                            if _enable_mpris_cli {
-                                let mpris_enabled = preferences_interface_ptr
-                                    .lock()
-                                    .unwrap()
-                                    .preferences
-                                    .enable_mpris_v2
-                                    != Some(false);
-
-                                if mpris_enabled && mpris_obj.is_none() {
-                                    mpris_obj = {
-                                        let player_maybe = get_player(true).await;
-                                        if let Some(ref player) = player_maybe {
-                                            let application = application.clone();
-                                            let window = window.clone();
-                                            player.connect_quit(move |_player| {
-                                                application.quit();
-                                            });
-                                            player.connect_raise(move |_player| {
-                                                window.present();
-                                            });
-                                        } else {
-                                            println!(
-                                                "{}",
-                                                gettext("Unable to enable MPRIS support")
-                                            )
-                                        }
-                                        player_maybe
-                                    };
-                                } else if let Some(ref player) = mpris_obj {
-                                    if mpris_enabled != player.can_play() {
-                                        player.set_can_play(mpris_enabled).await.ok();
-                                    }
-                                }
-                            }
-                        }
-                        ErrorMessage(string) => {
-                            if !(string == gettext("No match for this song")
-                                && (microphone_switch.is_active() || loopback_switch.is_active()))
-                            {
-                                error!("Displaying error: {}", string);
-                                let dialog = adw::AlertDialog::builder()
-                                    .body(&string)
-                                    .close_response("ok")
-                                    .default_response("ok")
-                                    .build();
-                                dialog.add_responses(&[("ok", &gettext("_Ok"))]);
-                                glib::spawn_future_local(dialog.choose_future(Some(&window)));
-
-                                if string != gettext("No match for this song") {
-                                    Self::notify_application_error(
-                                        preferences_interface_ptr.clone(),
-                                        &string,
-                                        &application,
-                                    );
-                                }
-                            }
-                        }
-                        RateLimitState(is_rate_limited) => {
-                            if is_rate_limited && !rate_limited_message.is_visible() {
-                                Self::notify_network_error(
-                                    preferences_interface_ptr.clone(),
-                                    &rate_limited_message.label(),
-                                    &application,
-                                    true,
-                                );
-                            }
-                            rate_limited_message.set_visible(is_rate_limited);
-                        }
-                        NetworkStatus(network_is_reachable) => {
-                            if !network_is_reachable && !no_network_message.is_visible() {
-                                Self::notify_network_error(
-                                    preferences_interface_ptr.clone(),
-                                    &no_network_message.label(),
-                                    &application,
-                                    false,
-                                );
-                            }
-                            no_network_message.set_visible(!network_is_reachable);
-
-                            #[cfg(all(target_os = "linux", feature = "mpris"))]
-                            {
-                                let mpris_enabled = preferences_interface_ptr
-                                    .lock()
-                                    .unwrap()
-                                    .preferences
-                                    .enable_mpris_v2
-                                    != Some(false);
-
-                                if mpris_enabled {
-                                    let mpris_status = if network_is_reachable {
-                                        PlaybackStatus::Playing
-                                    } else {
-                                        PlaybackStatus::Paused
-                                    };
-
-                                    if let Some(ref player) = mpris_obj {
-                                        if let Err(error) =
-                                            player.set_playback_status(mpris_status).await
-                                        {
-                                            error!(
-                                                "Could not set MPRIS playback status: {:?}",
-                                                error
-                                            );
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        SongRecognized(message) => {
-                            results_section.set_visible(true);
-
-                            // https://gtk-rs.org/gtk4-rs/git/docs/gdk4/struct.Texture.html#method.from_bytes
-                            // https://docs.gtk.org/gdk4/ctor.Texture.new_from_bytes.html
-                            // The file format is detected automatically. The supported formats are PNG, JPEG and TIFF, though more formats might be available.
-
-                            // + https://gtk-rs.org/gtk4-rs/git/docs/gtk4/struct.Image.html#method.set_paintable
-                            // + https://docs.gtk.org/gtk4/method.Image.set_from_paintable.html
-
-                            let song_name =
-                                format!("{} - {}", message.artist_name, message.song_name);
-
-                            if results_label.text().as_str() != song_name {
-                                results_label.set_label(&song_name);
-
-                                let notification =
-                                    gio::Notification::new(&gettext("Song recognized"));
-                                notification.set_body(Some(&song_name));
-
-                                if let Some(ref cover_image) = message.cover_image {
-                                    if let Ok(texture) =
-                                        gdk::Texture::from_bytes(&glib::Bytes::from(cover_image))
-                                    {
-                                        results_image.set_visible(true);
-                                        results_image.set_paintable(Some(&texture));
-
-                                        match message.album_name {
-                                            Some(ref value) => {
-                                                results_image.set_tooltip_text(Some(value))
-                                            }
-                                            None => results_image.set_tooltip_text(None),
-                                        };
-                                        notification.set_icon(&texture);
-                                    } else {
-                                        results_image.set_visible(false);
-                                    }
-                                } else {
-                                    results_image.set_visible(false);
-                                }
-
-                                #[cfg(all(target_os = "linux", feature = "mpris"))]
-                                if preferences_interface_ptr
-                                    .lock()
-                                    .unwrap()
-                                    .preferences
-                                    .enable_mpris_v2
-                                    != Some(false)
-                                {
-                                    if let Some(ref player) = mpris_obj {
-                                        update_song(player, &message, &mut last_cover_path).await;
-                                    }
-                                }
-
-                                if preferences_interface_ptr
-                                    .lock()
-                                    .unwrap()
-                                    .preferences
-                                    .enable_notifications
-                                    == Some(true)
-                                {
-                                    application
-                                        .send_notification(Some("recognized-song"), &notification);
-                                }
-
-                                let new_entry = SongHistoryRecord {
-                                    song_name,
-                                    album: Some(message.album_name.unwrap_or_default()),
-                                    track_key: Some(message.track_key),
-                                    release_year: Some(message.release_year.unwrap_or_default()),
-                                    genre: Some(message.genre.unwrap_or_default()),
-                                    recognition_date: Local::now().format("%c").to_string(),
-                                };
-
-                                if preferences_interface_ptr
-                                    .lock()
-                                    .unwrap()
-                                    .preferences
-                                    .no_duplicates
-                                    == Some(true)
-                                {
-                                    song_history_interface
-                                        .borrow_mut()
-                                        .remove(new_entry.clone());
-                                }
-                                song_history_interface
-                                    .borrow_mut()
-                                    .add_row_and_save(new_entry);
-                            }
-                        }
-                        // This message is sent once in the program execution for
-                        // the moment (maybe it should be updated automatically
-                        // later?):
-                        DevicesList(devices) => {
-                            let mut initial_device_index: u32 = 0;
-                            let mut initial_device: Option<ListedDevice> = None;
-                            let mut found_monitor_device = false;
-
-                            // Fill in the list of available devices, and
-                            // set back the old device if it was recorded
-
-                            g_list_store.remove_all();
-
-                            for (current_index, device) in devices.iter().enumerate() {
-                                // device: thread_messages::DeviceListItem
-                                let listed_device = ListedDevice::new(
-                                    device.display_name.clone(),
-                                    device.inner_name.clone(),
-                                    device.is_monitor,
-                                );
-                                g_list_store.append(&listed_device);
-
-                                if (old_device_name == Some(device.inner_name.to_string()))
-                                    || (old_device_name.is_none()
-                                        && device.is_monitor
-                                        && !found_monitor_device)
-                                {
-                                    initial_device_index = current_index as u32;
-                                    initial_device = Some(listed_device);
-                                } else if current_index == 0 {
-                                    initial_device = Some(listed_device);
-                                }
-
-                                if device.is_monitor {
-                                    found_monitor_device = true;
-                                }
-                            }
-
-                            if let Some(device) = initial_device {
-                                // device: ListedDevice
-                                adw_combo_row.set_selected(initial_device_index);
-                                loopback_switch.set_visible(found_monitor_device);
-
-                                debug!(
-                                    "Initially selected audio input device: {:?} / {:?}",
-                                    device.inner_name(),
-                                    device.display_name()
-                                );
-
-                                microphone_switch.set_visible(true);
-                                volume_row.set_visible(
-                                    microphone_switch.is_active() || loopback_switch.is_active(),
-                                );
-
-                                // Will trigger the "input_device_switched" callback
-                            }
-                        }
-                        MicrophoneRecording => {
-                            volume_row.set_visible(
-                                microphone_switch.is_active() || loopback_switch.is_active(),
-                            );
-                            volume_gauge.set_fraction(0.0);
-                        }
-
-                        MicrophoneVolumePercent(percent) => {
-                            let clamped_percent = percent.clamp(0.0, 100.0);
-                            volume_gauge.set_fraction((clamped_percent / 100.0) as f64);
-                        }
-
-                        WipeSongHistory => {
-                            let dialog = adw::AlertDialog::builder()
-                                .body(gettext("Are you sure you want to wipe history?"))
-                                .default_response("yes")
-                                .close_response("no")
-                                .build();
-
-                            dialog.add_responses(&[
-                                ("yes", &gettext("_Yes")),
-                                ("no", &gettext("_No")),
-                            ]);
-
-                            let song_history_interface = song_history_interface.clone();
-                            dialog.choose(
-                                Some(&window),
-                                None::<&gio::Cancellable>,
-                                move |result| {
-                                    if result == "yes" {
-                                        song_history_interface.borrow_mut().wipe_and_save();
-                                    }
-                                },
-                            );
-                        }
-
-                        ShowWindow => {
-                            window.present();
-                        }
-
-                        QuitApplication => {
-                            application.quit();
-                        }
-
-                        _ => {
-                            debug!("(parsing unimplemented yet): {:?}", gui_message);
-                        }
-                    }
-
-                    // Possibly handle missing messages here
-                }
+            if self.enable_mpris_cli
+                && self.old_preferences.enable_mpris_v2 != Some(false)
+                && player.is_none()
+            {
+                println!("{}", gettext("Unable to enable MPRIS support"))
             }
-        });
+            player
+        };
+        #[cfg(all(target_os = "linux", feature = "mpris"))]
+        let mut last_cover_path = None;
+
+        while let Ok(gui_message) = self.gui_rx.recv().await {
+            if let AppendToLog(log_string) = gui_message {
+                self.append_log(log_string);
+                continue;
+            }
+
+            if let MicrophoneVolumePercent(_) = gui_message {
+                trace!("Received GUI message: {:?}", gui_message);
+            } else if let SongRecognized(ref msg) = gui_message {
+                debug!(
+                    "Received GUI message: SongRecognized({})",
+                    json!({
+                        "artist_name": msg.artist_name,
+                        "album_name": msg.album_name,
+                        "song_name": msg.song_name,
+                        "cover_image": msg.cover_image.as_ref().map(|data| format!("{:02x?}...", &data[..data.len().min(16)])),
+                        "track_key": msg.track_key,
+                        "release_year": msg.release_year,
+                        "genre": msg.genre,
+                        "shazam_json": msg.shazam_json,
+                    })
+                );
+            } else {
+                debug!("Received GUI message: {:?}", gui_message);
+            }
+
+            match gui_message {
+                ErrorMessage(_) | NetworkStatus(_) | SongRecognized(_) => unsafe {
+                    songrec_qt_set_busy(0);
+                },
+                _ => {}
+            }
+
+            match gui_message {
+                UpdatePreference(new_preference) => {
+                    self.preferences_interface
+                        .lock()
+                        .unwrap()
+                        .update(new_preference);
+
+                    #[cfg(all(target_os = "linux", feature = "mpris"))]
+                    if self.enable_mpris_cli {
+                        let mpris_enabled = self
+                            .preferences_interface
+                            .lock()
+                            .unwrap()
+                            .preferences
+                            .enable_mpris_v2
+                            != Some(false);
+
+                        if mpris_enabled && mpris_obj.is_none() {
+                            mpris_obj = {
+                                let player_maybe = get_player(true).await;
+                                if let Some(ref player) = player_maybe {
+                                    player.connect_quit(move |_player| unsafe {
+                                        songrec_qt_quit();
+                                    });
+                                    player.connect_raise(move |_player| unsafe {
+                                        songrec_qt_show_window();
+                                    });
+                                } else {
+                                    println!("{}", gettext("Unable to enable MPRIS support"))
+                                }
+                                player_maybe
+                            };
+                        } else if let Some(ref player) = mpris_obj {
+                            if mpris_enabled != player.can_play() {
+                                player.set_can_play(mpris_enabled).await.ok();
+                            }
+                        }
+                    }
+                }
+                ErrorMessage(string) => {
+                    let suppress_no_match = string == gettext("No match for this song")
+                        && self.recording_mode.load(Ordering::SeqCst) != RECORDING_OFF;
+
+                    if !suppress_no_match {
+                        error!("Displaying error: {}", string);
+                        qt_alert(&gettext("Application error"), &string);
+
+                        if string != gettext("No match for this song") {
+                            self.notify_if_enabled(&gettext("Application error"), &string);
+                        }
+                    }
+                }
+                RateLimitState(is_rate_limited) => {
+                    unsafe { songrec_qt_set_rate_limited(bool_as_i32(is_rate_limited)) };
+                    if is_rate_limited {
+                        self.notify_if_enabled(
+                            &gettext("Network error"),
+                            &gettext("ERROR: Your IP has been rate-limited"),
+                        );
+                    }
+                }
+                NetworkStatus(network_is_reachable) => {
+                    unsafe { songrec_qt_set_network_status(bool_as_i32(network_is_reachable)) };
+                    if !network_is_reachable {
+                        self.notify_if_enabled(
+                            &gettext("Network error"),
+                            &gettext("Shazam servers are not reachable, are you connected?"),
+                        );
+                    }
+
+                    #[cfg(all(target_os = "linux", feature = "mpris"))]
+                    {
+                        let mpris_enabled = self
+                            .preferences_interface
+                            .lock()
+                            .unwrap()
+                            .preferences
+                            .enable_mpris_v2
+                            != Some(false);
+
+                        if mpris_enabled {
+                            let mpris_status = if network_is_reachable {
+                                PlaybackStatus::Playing
+                            } else {
+                                PlaybackStatus::Paused
+                            };
+
+                            if let Some(ref player) = mpris_obj {
+                                if let Err(error) = player.set_playback_status(mpris_status).await {
+                                    error!("Could not set MPRIS playback status: {:?}", error);
+                                }
+                            }
+                        }
+                    }
+                }
+                SongRecognized(message) => {
+                    self.handle_song_recognized(&message).await;
+
+                    #[cfg(all(target_os = "linux", feature = "mpris"))]
+                    if self
+                        .preferences_interface
+                        .lock()
+                        .unwrap()
+                        .preferences
+                        .enable_mpris_v2
+                        != Some(false)
+                    {
+                        if let Some(ref player) = mpris_obj {
+                            update_song(player, &message, &mut last_cover_path).await;
+                        }
+                    }
+                }
+                DevicesList(devices) => {
+                    self.handle_devices_list(devices);
+                }
+                MicrophoneRecording => unsafe {
+                    songrec_qt_set_volume(0.0);
+                },
+                MicrophoneVolumePercent(percent) => unsafe {
+                    songrec_qt_set_volume(percent.clamp(0.0, 100.0));
+                },
+                AppendToLog(_) => unreachable!(),
+            }
+        }
     }
 
-    fn setup_actions(&self, application: &adw::Application, _enable_mpris_cli: bool) {
-        let window: adw::ApplicationWindow = self.builder.object("main_window").unwrap();
-        let file_picker: gtk::FileDialog = self.builder.object("file_picker").unwrap();
-        let shortcuts_dialog: gtk::ShortcutsWindow =
-            self.builder.object("shortcuts_window").unwrap();
-        let about_dialog: adw::AboutDialog = self.builder.object("about_dialog").unwrap();
-        let results_label: gtk::Label = self.builder.object("results_label").unwrap();
-        let menu_button: gtk::MenuButton = self.builder.object("menu_button").unwrap();
-        let navigation_view: adw::NavigationView =
-            self.builder.object("main_window_pages").unwrap();
-        let recognize_file_row: adw::PreferencesRow =
-            self.builder.object("recognize_file_row").unwrap();
-        let spinner_row: adw::PreferencesRow = self.builder.object("spinner_row").unwrap();
+    async fn handle_song_recognized(&self, message: &SongRecognizedMessage) {
+        let song_name = format!("{} - {}", message.artist_name, message.song_name);
+        let album_name = message.album_name.clone().unwrap_or_default();
 
-        let ctx_buffered_log = self.ctx_buffered_log.clone();
-        let ctx_logger_source_id = self.ctx_logger_source_id.clone();
-
-        let action_show_about = gio::ActionEntry::builder("show-about")
-            .activate(move |window, _, _| {
-                about_dialog.set_visible(true);
-                about_dialog.set_version(env!("CARGO_PKG_VERSION"));
-                about_dialog.present(Some(window));
-
-                about_dialog.set_debug_info(&ctx_buffered_log.borrow());
-
-                // Sync the debug info with the About modal at most every
-                // 1 sec as it may require a lot of text rendering power
-                // each time
-
-                let ctx_buffered_log = ctx_buffered_log.clone();
-                let ctx_logger_source_id_2 = ctx_logger_source_id.clone();
-                let about_dialog = about_dialog.clone();
-
-                if (*ctx_logger_source_id.borrow()).is_none() {
-                    *ctx_logger_source_id.borrow_mut() =
-                        Some(glib::source::timeout_add_seconds_local(1, move || {
-                            if about_dialog.is_visible() {
-                                about_dialog.set_debug_info(&ctx_buffered_log.borrow());
-                                glib::ControlFlow::Continue
-                            } else {
-                                *ctx_logger_source_id_2.borrow_mut() = None;
-                                glib::ControlFlow::Break
-                            }
-                        }));
-                }
-            })
-            .build();
-
-        let processing_tx = self.processing_tx.clone();
-
-        let action_recognize_file = gio::ActionEntry::builder("recognize-file")
-            .activate(move |window, _action, _obj| {
-                // Call a XDG file picker here
-
-                let processing_tx = processing_tx.clone();
-
-                let window: &adw::ApplicationWindow = window;
-                let recognize_file_row = recognize_file_row.clone();
-                let spinner_row = spinner_row.clone();
-
-                file_picker.open(
-                    Some(window),
-                    None::<&gio::Cancellable>,
-                    move |file| match file {
-                        Ok(gio_file) => {
-                            info!("Picked file: {:?}", gio_file.path());
-                            let path_str = gio_file.path().unwrap().to_string_lossy().into_owned();
-
-                            recognize_file_row.set_sensitive(false);
-                            spinner_row.set_visible(true);
-
-                            processing_tx
-                                .try_send(ProcessingMessage::ProcessAudioFile(path_str))
-                                .unwrap();
-                        }
-                        Err(error) => {
-                            error!("Error picking file: {:?}", error);
-                        }
-                    },
-                );
-            })
-            .build();
-
-        let action_search_youtube = gio::ActionEntry::builder("search-youtube")
-            .activate(move |window: &adw::ApplicationWindow, _, _| {
-                let window = window.clone();
-
-                let results_label = results_label.text();
-
-                let mut encoded_search_term =
-                    utf8_percent_encode(results_label.as_str(), NON_ALPHANUMERIC).to_string();
-                encoded_search_term = encoded_search_term.replace("%20", "+");
-
-                let search_url = format!(
-                    "https://www.youtube.com/results?search_query={}",
-                    encoded_search_term
-                );
-
-                glib::spawn_future_local(async move {
-                    info!("Launching URL: {}", search_url);
-                    if let Err(err) = gtk::UriLauncher::new(&search_url)
-                        .launch_future(Some(&window))
-                        .await
-                    {
-                        error!("Could not launch URL {}: {:?}", search_url, err);
-                    }
-                });
-            })
-            .build();
-
-        let action_export_to_csv = gio::ActionEntry::builder("export-to-csv")
-            .activate(move |window: &adw::ApplicationWindow, _action, _obj| {
-                #[cfg(not(windows))]
-                {
-                    let window = window.clone();
-
-                    glib::spawn_future_local(async move {
-                        let launch_path = obtain_recognition_history_csv_path().unwrap();
-                        info!("Launching file: {}", launch_path.display());
-                        let launch_file = gio::File::for_path(&launch_path);
-                        if let Err(err) = gtk::FileLauncher::new(Some(&launch_file))
-                            .launch_future(Some(&window))
-                            .await
-                        {
-                            error!("Could not launch file {}: {:?}", launch_path.display(), err);
-                        }
-                    });
-                }
-
-                #[cfg(windows)]
-                std::process::Command::new("cmd")
-                    .args(&[
-                        "/c",
-                        &format!("start {}", obtain_recognition_history_csv_path().unwrap()),
-                    ])
-                    .creation_flags(0x00000008) // Set "CREATE_NO_WINDOW" on Windows
-                    .output()
-                    .ok();
-            })
-            .build();
-
-        let action_export_favorites_to_csv = gio::ActionEntry::builder("export-favorites-to-csv")
-            .activate(move |window: &adw::ApplicationWindow, _action, _obj| {
-                #[cfg(not(windows))]
-                {
-                    let window = window.clone();
-
-                    glib::spawn_future_local(async move {
-                        let launch_path = obtain_favorites_csv_path().unwrap();
-                        info!("Launching file: {}", launch_path.display());
-                        let launch_file = gio::File::for_path(&launch_path);
-                        if let Err(err) = gtk::FileLauncher::new(Some(&launch_file))
-                            .launch_future(Some(&window))
-                            .await
-                        {
-                            error!("Could not launch file {}: {:?}", launch_path.display(), err);
-                        }
-                    });
-                }
-
-                #[cfg(windows)]
-                std::process::Command::new("cmd")
-                    .args(&[
-                        "/c",
-                        &format!("start {}", obtain_favorites_csv_path().unwrap()),
-                    ])
-                    .creation_flags(0x00000008) // Set "CREATE_NO_WINDOW" on Windows
-                    .output()
-                    .ok();
-            })
-            .build();
-
-        let gui_tx = self.gui_tx.clone();
-
-        let action_wipe_history = gio::ActionEntry::builder("wipe-history")
-            .activate(move |_window, _action, _obj| {
-                gui_tx.try_send(GUIMessage::WipeSongHistory).unwrap();
-            })
-            .build();
-
-        #[cfg(all(target_os = "linux", feature = "mpris"))]
-        let gui_tx = self.gui_tx.clone();
-
-        #[cfg(all(target_os = "linux", feature = "mpris"))]
-        let action_mpris_setting = gio::ActionEntry::builder("mpris-setting")
-            .state(self.old_preferences.enable_mpris_v2.unwrap().to_variant())
-            .activate(move |_, action, _| {
-                let state = action.state().unwrap();
-                let action_state: bool = state.get().unwrap();
-                let new_state = !action_state; // toggle
-                action.set_state(&new_state.to_variant());
-
-                let mut new_preference: Preferences = Preferences::new();
-                new_preference.enable_mpris_v2 = Some(new_state);
-                gui_tx
-                    .try_send(GUIMessage::UpdatePreference(new_preference))
-                    .unwrap();
-            })
-            .build();
-
-        let gui_tx = self.gui_tx.clone();
-
-        let action_notification_setting = gio::ActionEntry::builder("notification-setting")
-            .state(
-                self.old_preferences
-                    .enable_notifications
-                    .unwrap()
-                    .to_variant(),
-            )
-            .activate(move |_, action, _| {
-                let state = action.state().unwrap();
-                let action_state: bool = state.get().unwrap();
-                let new_state = !action_state; // toggle
-                action.set_state(&new_state.to_variant());
-
-                let mut new_preference: Preferences = Preferences::new();
-                new_preference.enable_notifications = Some(new_state);
-                gui_tx
-                    .try_send(GUIMessage::UpdatePreference(new_preference))
-                    .unwrap();
-            })
-            .build();
-
-        let gui_tx = self.gui_tx.clone();
-        #[cfg(target_os = "linux")]
-        let ctx_systray_handle = self.ctx_systray_handle.clone();
-
-        #[cfg(target_os = "linux")]
-        let action_systray_setting = gio::ActionEntry::builder("systray-setting")
-            .state(self.old_preferences.enable_systray.unwrap().to_variant())
-            .activate(
-                move |window: &adw::ApplicationWindow, action: &gio::SimpleAction, _| {
-                    let state = action.state().unwrap();
-                    let action_state: bool = state.get().unwrap();
-                    let new_state = !action_state; // toggle
-                    action.set_state(&new_state.to_variant());
-
-                    let ctx_systray_handle = ctx_systray_handle.clone();
-
-                    if new_state {
-                        Self::setup_systray(ctx_systray_handle, window.clone(), gui_tx.clone());
-                    } else {
-                        Self::unsetup_systray(ctx_systray_handle, window.clone());
-                    }
-
-                    let mut new_preference: Preferences = Preferences::new();
-                    new_preference.enable_systray = Some(new_state);
-                    gui_tx
-                        .try_send(GUIMessage::UpdatePreference(new_preference))
-                        .unwrap();
-                },
-            )
-            .build();
-
-        let gui_tx = self.gui_tx.clone();
-
-        let action_no_dupes_setting = gio::ActionEntry::builder("no-dupes-setting")
-            .state(self.old_preferences.no_duplicates.unwrap().to_variant())
-            .activate(move |_, action, _| {
-                let state = action.state().unwrap();
-                let action_state: bool = state.get().unwrap();
-                let new_state = !action_state; // toggle
-                action.set_state(&new_state.to_variant());
-
-                let mut new_preference: Preferences = Preferences::new();
-                new_preference.no_duplicates = Some(new_state);
-                gui_tx
-                    .try_send(GUIMessage::UpdatePreference(new_preference))
-                    .unwrap();
-            })
-            .build();
-
-        let action_close = gio::ActionEntry::builder("close")
-            .activate(move |window: &adw::ApplicationWindow, _, _| {
-                window.close();
-            })
-            .build();
-
-        let action_display_shortcuts = gio::ActionEntry::builder("display-shortcuts")
-            .activate(move |_, _, _| {
-                shortcuts_dialog.present();
-            })
-            .build();
-
-        let action_show_preferences = gio::ActionEntry::builder("show-preferences")
-            .activate(move |_, _, _| {
-                navigation_view.push_by_tag("settings_tag");
-            })
-            .build();
-
-        let microphone_tx = self.microphone_tx.clone();
-
-        let action_refresh_devices = gio::ActionEntry::builder("refresh-devices")
-            .activate(move |_, _, _| {
-                microphone_tx
-                    .try_send(MicrophoneMessage::RefreshDevices)
-                    .unwrap();
-            })
-            .build();
-
-        let action_show_menu = gio::ActionEntry::builder("show-menu")
-            .activate(move |_, _, _| {
-                menu_button.activate();
-            })
-            .build();
-
-        window.add_action_entries([
-            action_show_about,
-            action_recognize_file,
-            action_search_youtube,
-            action_export_to_csv,
-            action_export_favorites_to_csv,
-            action_wipe_history,
-            action_display_shortcuts,
-            action_show_preferences,
-            action_notification_setting,
-            #[cfg(target_os = "linux")]
-            action_systray_setting,
-            action_no_dupes_setting,
-            action_refresh_devices,
-            action_close,
-            action_show_menu,
-        ]);
-
-        #[cfg(all(target_os = "linux", feature = "mpris"))]
-        if _enable_mpris_cli {
-            window.add_action_entries([action_mpris_setting]);
+        unsafe {
+            let c_song_name = safe_cstring(&song_name);
+            let c_album_name = safe_cstring(&album_name);
+            let (cover_ptr, cover_len) = message
+                .cover_image
+                .as_ref()
+                .map(|cover| (cover.as_ptr(), cover.len()))
+                .unwrap_or((ptr::null(), 0));
+            songrec_qt_set_result(
+                c_song_name.as_ptr(),
+                c_album_name.as_ptr(),
+                cover_ptr,
+                cover_len,
+            );
         }
 
-        // GDK key names are available here:
-        // https://gitlab.gnome.org/GNOME/gtk/-/blob/main/gdk/gdkkeysyms.h
+        let mut last_result = self.last_result.lock().unwrap();
+        if *last_result == song_name {
+            return;
+        }
+        *last_result = song_name.clone();
+        drop(last_result);
 
-        application.set_accels_for_action("win.close", &["<Primary>Q", "<Primary>W"]);
-        application.set_accels_for_action("win.recognize-file", &["<Primary>O"]);
-        application.set_accels_for_action("win.display-shortcuts", &["<Primary>question"]);
-        application
-            .set_accels_for_action("win.show-preferences", &["<Primary>comma", "<Primary>P"]);
-        application.set_accels_for_action("win.show-menu", &["F10"]);
+        self.notify_if_enabled(&gettext("Song recognized"), &song_name);
+
+        let new_entry = SongHistoryRecord {
+            song_name,
+            album: Some(album_name),
+            track_key: Some(message.track_key.clone()),
+            release_year: Some(message.release_year.clone().unwrap_or_default()),
+            genre: Some(message.genre.clone().unwrap_or_default()),
+            recognition_date: Local::now().format("%c").to_string(),
+        };
+
+        let no_duplicates = self
+            .preferences_interface
+            .lock()
+            .unwrap()
+            .preferences
+            .no_duplicates
+            == Some(true);
+
+        {
+            let mut history = self.history.lock().unwrap();
+            if no_duplicates {
+                history.remove(new_entry.clone());
+            }
+            history.add_row_and_save(new_entry);
+        }
+        self.send_history();
     }
 
-    fn show_window(&self, application: &adw::Application) {
-        let window: adw::ApplicationWindow = self.builder.object("main_window").unwrap();
-        window.set_application(Some(application));
+    fn handle_devices_list(&self, devices: Vec<DeviceListItem>) {
+        let old_device_name = self.old_preferences.current_device_name.clone();
+        let mut selected_index = 0usize;
+        let mut found_match = false;
 
-        window.present();
+        for (index, device) in devices.iter().enumerate() {
+            if old_device_name.as_deref() == Some(device.inner_name.as_str()) {
+                selected_index = index;
+                found_match = true;
+                break;
+            }
+        }
+
+        if !found_match {
+            if let Some((index, _)) = devices
+                .iter()
+                .enumerate()
+                .find(|(_, device)| device.is_monitor)
+            {
+                selected_index = index;
+            }
+        }
+
+        *self.devices.lock().unwrap() = devices;
+        *self.selected_device_index.lock().unwrap() = Some(selected_index);
+
+        if self.initial_recording && self.recording_mode.load(Ordering::SeqCst) != RECORDING_OFF {
+            self.reconcile_recording_mode_with_selected_device();
+            self.restart_recording();
+        }
+
+        self.send_devices();
     }
+
+    fn reconcile_recording_mode_with_selected_device(&self) {
+        if let Some(device) = self.selected_device() {
+            let current_mode = self.recording_mode.load(Ordering::SeqCst);
+            if current_mode == RECORDING_MICROPHONE && device.is_monitor {
+                self.recording_mode
+                    .store(RECORDING_LOOPBACK, Ordering::SeqCst);
+            } else if current_mode == RECORDING_LOOPBACK && !device.is_monitor {
+                self.recording_mode
+                    .store(RECORDING_MICROPHONE, Ordering::SeqCst);
+            }
+        }
+    }
+
+    fn selected_device(&self) -> Option<DeviceListItem> {
+        let selected_index = *self.selected_device_index.lock().unwrap();
+        selected_index.and_then(|index| self.devices.lock().unwrap().get(index).cloned())
+    }
+
+    fn restart_recording(&self) {
+        let mode = self.recording_mode.load(Ordering::SeqCst);
+        self.microphone_tx
+            .try_send(MicrophoneMessage::MicrophoneRecordStop)
+            .unwrap();
+        if mode == RECORDING_OFF {
+            unsafe { songrec_qt_set_recording_mode(RECORDING_OFF) };
+            return;
+        }
+
+        if let Some(device) = self.selected_device() {
+            self.microphone_tx
+                .try_send(MicrophoneMessage::MicrophoneRecordStart(device.inner_name))
+                .unwrap();
+        }
+    }
+
+    fn change_recording_mode(&self, mode: i32) {
+        self.recording_mode.store(mode, Ordering::SeqCst);
+        self.select_device_for_mode(mode);
+        self.reconcile_recording_mode_with_selected_device();
+        self.restart_recording();
+        self.send_devices();
+    }
+
+    fn select_device_for_mode(&self, mode: i32) {
+        if mode == RECORDING_OFF {
+            return;
+        }
+
+        let devices = self.devices.lock().unwrap();
+        if devices.is_empty() {
+            return;
+        }
+
+        let selected_index = *self.selected_device_index.lock().unwrap();
+        let selected_device_matches = selected_index
+            .and_then(|index| devices.get(index))
+            .map(|device| match mode {
+                RECORDING_MICROPHONE => !device.is_monitor,
+                RECORDING_LOOPBACK => device.is_monitor,
+                _ => true,
+            })
+            .unwrap_or(false);
+
+        if selected_device_matches {
+            return;
+        }
+
+        let desired_index = devices
+            .iter()
+            .enumerate()
+            .find(|(_, device)| match mode {
+                RECORDING_MICROPHONE => !device.is_monitor,
+                RECORDING_LOOPBACK => device.is_monitor,
+                _ => true,
+            })
+            .map(|(index, _)| index)
+            .unwrap_or(0);
+        *self.selected_device_index.lock().unwrap() = Some(desired_index);
+    }
+
+    fn select_device(&self, index: usize) {
+        let devices = self.devices.lock().unwrap();
+        if index >= devices.len() {
+            return;
+        }
+        let device = devices[index].clone();
+        drop(devices);
+
+        *self.selected_device_index.lock().unwrap() = Some(index);
+
+        let mut new_preference = Preferences::new();
+        new_preference.current_device_name = Some(device.inner_name.clone());
+        self.gui_tx
+            .try_send(GUIMessage::UpdatePreference(new_preference))
+            .unwrap();
+
+        self.reconcile_recording_mode_with_selected_device();
+        self.restart_recording();
+        unsafe {
+            songrec_qt_set_recording_mode(self.recording_mode.load(Ordering::SeqCst));
+        }
+    }
+
+    fn update_bool_preference(&self, key: i32, value: bool) {
+        let mut preference = Preferences::new();
+        match key {
+            BOOL_PREF_NOTIFICATIONS => preference.enable_notifications = Some(value),
+            BOOL_PREF_MPRIS => preference.enable_mpris_v2 = Some(value),
+            BOOL_PREF_SYSTRAY => preference.enable_systray = Some(value),
+            BOOL_PREF_NO_DUPLICATES => preference.no_duplicates = Some(value),
+            _ => return,
+        }
+        self.gui_tx
+            .try_send(GUIMessage::UpdatePreference(preference))
+            .unwrap();
+    }
+
+    fn update_u64_preference(&self, key: i32, value: u64) {
+        let mut preference = Preferences::new();
+        match key {
+            U64_PREF_REQUEST_INTERVAL => preference.request_interval_secs_v3 = Some(value),
+            U64_PREF_BUFFER_SIZE => preference.buffer_size_secs = Some(value),
+            _ => return,
+        }
+        self.gui_tx
+            .try_send(GUIMessage::UpdatePreference(preference))
+            .unwrap();
+    }
+
+    fn add_favorite(&self, row: usize) {
+        let record = self.history.lock().unwrap().records().get(row).cloned();
+        if let Some(record) = record {
+            self.favorites.lock().unwrap().add_row_and_save(record);
+            self.send_favorites();
+        }
+    }
+
+    fn remove_history(&self, row: usize) {
+        self.history.lock().unwrap().remove_at(row);
+        self.send_history();
+    }
+
+    fn remove_favorite(&self, row: usize) {
+        self.favorites.lock().unwrap().remove_at(row);
+        self.send_favorites();
+    }
+
+    fn wipe_history(&self) {
+        self.history.lock().unwrap().wipe_and_save();
+        self.send_history();
+    }
+
+    fn send_devices(&self) {
+        let devices = self.devices.lock().unwrap();
+        let selected_index = self.selected_device_index.lock().unwrap().unwrap_or(0);
+        let display_names: Vec<CString> = devices
+            .iter()
+            .map(|device| safe_cstring(&device.display_name))
+            .collect();
+        let inner_names: Vec<CString> = devices
+            .iter()
+            .map(|device| safe_cstring(&device.inner_name))
+            .collect();
+        let qt_devices: Vec<QtDevice> = devices
+            .iter()
+            .enumerate()
+            .map(|(index, device)| QtDevice {
+                display_name: display_names[index].as_ptr(),
+                inner_name: inner_names[index].as_ptr(),
+                is_monitor: bool_as_i32(device.is_monitor),
+            })
+            .collect();
+
+        unsafe {
+            songrec_qt_set_devices(
+                qt_devices.as_ptr(),
+                qt_devices.len(),
+                selected_index as i32,
+                self.recording_mode.load(Ordering::SeqCst),
+            );
+        }
+    }
+
+    fn send_history(&self) {
+        let history = self.history.lock().unwrap();
+        send_records_to_qt(history.records(), true);
+    }
+
+    fn send_favorites(&self) {
+        let favorites = self.favorites.lock().unwrap();
+        send_records_to_qt(favorites.records(), false);
+    }
+
+    fn append_log(&self, log_string: String) {
+        const MAX_LOG_SIZE: usize = 2 * 1024 * 1024;
+
+        let mut buffer = self.buffered_log.lock().unwrap();
+        buffer.push_str(&log_string);
+        if buffer.len() > MAX_LOG_SIZE {
+            let to_cut: String = buffer.chars().take(buffer.len() - MAX_LOG_SIZE).collect();
+            buffer.drain(..to_cut.len());
+        }
+        let c_log = safe_cstring(&buffer);
+        unsafe {
+            songrec_qt_set_debug_log(c_log.as_ptr());
+        }
+    }
+
+    fn notify_if_enabled(&self, title: &str, body: &str) {
+        if self
+            .preferences_interface
+            .lock()
+            .unwrap()
+            .preferences
+            .enable_notifications
+            == Some(true)
+        {
+            qt_notify(title, body);
+        }
+    }
+}
+
+unsafe extern "C" fn qt_ready(userdata: *mut c_void) {
+    arc_from_userdata(userdata).start_backend();
+}
+
+unsafe extern "C" fn qt_recognize_file(userdata: *mut c_void, path: *const c_char) {
+    let path = c_char_to_string(path);
+    if path.is_empty() {
+        return;
+    }
+    info!("Picked file: {}", path);
+    songrec_qt_set_busy(1);
+    state_from_userdata(userdata)
+        .processing_tx
+        .try_send(ProcessingMessage::ProcessAudioFile(path))
+        .unwrap();
+}
+
+unsafe extern "C" fn qt_recording_mode_changed(userdata: *mut c_void, mode: i32) {
+    state_from_userdata(userdata).change_recording_mode(mode);
+}
+
+unsafe extern "C" fn qt_device_selected(userdata: *mut c_void, index: i32) {
+    if index >= 0 {
+        state_from_userdata(userdata).select_device(index as usize);
+    }
+}
+
+unsafe extern "C" fn qt_refresh_devices(userdata: *mut c_void) {
+    state_from_userdata(userdata)
+        .microphone_tx
+        .try_send(MicrophoneMessage::RefreshDevices)
+        .unwrap();
+}
+
+unsafe extern "C" fn qt_update_bool_preference(userdata: *mut c_void, key: i32, value: i32) {
+    state_from_userdata(userdata).update_bool_preference(key, value != 0);
+}
+
+unsafe extern "C" fn qt_update_u64_preference(userdata: *mut c_void, key: i32, value: u64) {
+    state_from_userdata(userdata).update_u64_preference(key, value);
+}
+
+unsafe extern "C" fn qt_wipe_history(userdata: *mut c_void) {
+    state_from_userdata(userdata).wipe_history();
+}
+
+unsafe extern "C" fn qt_remove_history(userdata: *mut c_void, row: i32) {
+    if row >= 0 {
+        state_from_userdata(userdata).remove_history(row as usize);
+    }
+}
+
+unsafe extern "C" fn qt_add_favorite(userdata: *mut c_void, row: i32) {
+    if row >= 0 {
+        state_from_userdata(userdata).add_favorite(row as usize);
+    }
+}
+
+unsafe extern "C" fn qt_remove_favorite(userdata: *mut c_void, row: i32) {
+    if row >= 0 {
+        state_from_userdata(userdata).remove_favorite(row as usize);
+    }
+}
+
+fn spawn_glib_loop<F, Fut>(make_future: F)
+where
+    F: FnOnce() -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = ()> + 'static,
+{
+    spawn_big_thread(move || {
+        let context = glib::MainContext::new();
+        let main_loop = glib::MainLoop::new(Some(&context), false);
+        context
+            .with_thread_default(|| {
+                let main_loop_inner = main_loop.clone();
+                context.spawn_local(async move {
+                    make_future().await;
+                    main_loop_inner.quit();
+                });
+                main_loop.run();
+            })
+            .unwrap();
+    });
+}
+
+fn send_records_to_qt(records: &[SongHistoryRecord], history: bool) {
+    let c_records: Vec<[CString; 6]> = records
+        .iter()
+        .map(|record| {
+            [
+                safe_cstring(&record.song_name),
+                safe_cstring(record.album.as_deref().unwrap_or_default()),
+                safe_cstring(record.track_key.as_deref().unwrap_or_default()),
+                safe_cstring(record.release_year.as_deref().unwrap_or_default()),
+                safe_cstring(record.genre.as_deref().unwrap_or_default()),
+                safe_cstring(&record.recognition_date),
+            ]
+        })
+        .collect();
+
+    let qt_records: Vec<QtRecord> = c_records
+        .iter()
+        .map(|record| QtRecord {
+            song_name: record[0].as_ptr(),
+            album: record[1].as_ptr(),
+            track_key: record[2].as_ptr(),
+            release_year: record[3].as_ptr(),
+            genre: record[4].as_ptr(),
+            recognition_date: record[5].as_ptr(),
+        })
+        .collect();
+
+    unsafe {
+        if history {
+            songrec_qt_set_history(qt_records.as_ptr(), qt_records.len());
+        } else {
+            songrec_qt_set_favorites(qt_records.as_ptr(), qt_records.len());
+        }
+    }
+}
+
+fn qt_alert(title: &str, body: &str) {
+    unsafe {
+        let c_title = safe_cstring(title);
+        let c_body = safe_cstring(body);
+        songrec_qt_alert(c_title.as_ptr(), c_body.as_ptr());
+    }
+}
+
+fn qt_notify(title: &str, body: &str) {
+    unsafe {
+        let c_title = safe_cstring(title);
+        let c_body = safe_cstring(body);
+        songrec_qt_notify(c_title.as_ptr(), c_body.as_ptr());
+    }
+}
+
+unsafe fn state_from_userdata<'a>(userdata: *mut c_void) -> &'a QtGuiState {
+    &*(userdata as *const QtGuiState)
+}
+
+unsafe fn arc_from_userdata(userdata: *mut c_void) -> Arc<QtGuiState> {
+    let pointer = userdata as *const QtGuiState;
+    Arc::increment_strong_count(pointer);
+    Arc::from_raw(pointer)
+}
+
+unsafe fn c_char_to_string(value: *const c_char) -> String {
+    if value.is_null() {
+        return String::new();
+    }
+    std::ffi::CStr::from_ptr(value)
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn safe_cstring(value: &str) -> CString {
+    CString::new(value.replace('\0', "")).unwrap()
+}
+
+fn bool_as_i32(value: bool) -> i32 {
+    if value {
+        1
+    } else {
+        0
+    }
+}
+
+fn cstring_from_path(path: PathBuf) -> CString {
+    safe_cstring(&path.to_string_lossy())
+}
+
+fn find_icon_path() -> PathBuf {
+    let candidates = [
+        PathBuf::from("src/gui/custom_icon.png"),
+        PathBuf::from("packaging/rootfs/usr/share/icons/hicolor/256x256/re.fossplant.songrec.png"),
+        PathBuf::from("/usr/share/icons/hicolor/256x256/apps/re.fossplant.songrec.png"),
+    ];
+
+    candidates
+        .iter()
+        .cloned()
+        .find(|path| path.exists())
+        .unwrap_or_else(|| PathBuf::from("src/gui/custom_icon.png"))
 }

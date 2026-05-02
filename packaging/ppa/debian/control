@@ -9,15 +9,14 @@ Build-Depends: debhelper (>= 10),
                libpipewire-0.3-dev,
                libdbus-1-dev,
                libclang-dev,
-               libgtk-4-dev (>= 4.14),
+               qt6-base-dev,
                libsoup-3.0-dev (>= 3.4),
-               libadwaita-1-dev (>= 1.5),
                cargo-1.89 | cargo-1.88 | cargo (>= 1.88) | rustup,
                rsync,
                rustc-1.89 | rustc-1.88 | rustc (>= 1.88) | rustup
 Homepage: https://songrec.fossplant.re/
-Vcs-Git: https://github.com/marin-m/songrec.git
-Vcs-Browser: https://github.com/marin-m/SongRec
+Vcs-Git: https://github.com/awsms/SongRec.git
+Vcs-Browser: https://github.com/awsms/SongRec
 
 Package: songrec
 Architecture: any
@@ -29,9 +28,10 @@ Depends: libasound2,
          libc6,
          libdbus-1-3,
          ffmpeg,
-         libgtk-4-1 (>= 4.14),
-         libsoup-3.0-0 (>= 3.4),
-         libadwaita-1-0 (>= 1.5)
+         libqt6core6t64 | libqt6core6,
+         libqt6gui6,
+         libqt6widgets6,
+         libsoup-3.0-0 (>= 3.4)
 Recommends: pulseaudio-utils
 Description: Unofficial Shazam client for Linux, written in Rust
  Features:

@@ -14,7 +14,6 @@ apps:
     command-chain:
     - snap/command-chain/alsa-launch
     desktop: usr/share/applications/com.github.marinm.songrec.desktop
-    extensions: [gnome]
     plugs:
       - home
       - network
@@ -45,10 +44,14 @@ parts:
 
     build-packages:
       - rustup
+      - qt6-base-dev
       - libpipewire-0.3-dev
       - libclang-dev
       - libasound2-dev
     stage-packages:
+      - libqt6core6t64
+      - libqt6gui6
+      - libqt6widgets6
       - libdrm-common
       - libproxy1v5
   

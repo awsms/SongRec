@@ -1,6 +1,6 @@
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
 Upstream-Name: songrec
-Source: <https://github.com/marin-m/SongRec>
+Source: <https://github.com/awsms/SongRec>
 
 Files: *
 Copyright: 2020 Marin <marin-m@users.noreply.github.com>

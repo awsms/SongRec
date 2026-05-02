@@ -10,7 +10,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: SongRec\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-04-29 20:26+0200\n"
+"POT-Creation-Date: 2026-05-02 02:07+0200\n"
 "PO-Revision-Date: 2026-04-29 21:02+0000\n"
 "Last-Translator: Marin <25437947+marin-m@users.noreply.github.com>\n"
 "Language-Team: Portuguese (Brazil) <https://weblate.fossplant.re/projects/"
@@ -52,7 +52,7 @@ msgstr "Atenção! Não há conexão com a internet"
 
 #: src/cli_main.rs:178 src/core/http_task.rs:55 src/core/http_task.rs:64
 #: src/core/http_task.rs:76 src/core/http_task.rs:119
-#: src/gui/main_window.rs:820 src/gui/main_window.rs:832
+#: src/gui/main_window.rs:399 src/gui/main_window.rs:406
 msgid "No match for this song"
 msgstr "A música não pôde ser identificada"
 
@@ -64,14 +64,14 @@ msgstr "Ocorreu um erro:"
 msgid "Recording started!"
 msgstr "A gravação foi iniciada!"
 
-#: src/main.rs:74
+#: src/main.rs:67
 msgid "An open-source Shazam client for Linux, written in Rust."
 msgstr ""
 "O ‘SongRec’ é um identificador de músicas gratuito e de código aberto para o "
 "GNU/Linux, semelhante ao ‘Shazam’, que foi escrito com a linguagem de "
 "programação ‘Rust’."
 
-#: src/main.rs:94
+#: src/main.rs:87
 msgid ""
 "-v: Set the log level to DEBUG instead of INFO for SongRec-related messages\n"
 "-vv: Set the log level to DEBUG for SongRec-related messages and INFO for "
@@ -85,7 +85,7 @@ msgstr ""
 "relacionadas as mensagens das bibliotecas\n"
 "-vvv: Permite definir o nível do registro para o rastreamento (TRACE)"
 
-#: src/main.rs:100
+#: src/main.rs:93
 msgid ""
 "Run as a command-line program listening the microphone and printing "
 "recognized songs to stdout, exposing current song info via MPRIS"
@@ -96,15 +96,15 @@ msgstr ""
 "fornecidas pelo ‘MPRIS’ (Media Player Remote Interfacing Specification ou "
 "Interface Remota de Especificação do Reprodutor de Mídia)"
 
-#: src/main.rs:106 src/main.rs:152 src/main.rs:207
+#: src/main.rs:99 src/main.rs:145 src/main.rs:200
 msgid "List available audio devices and quit"
 msgstr "Listar os dispositivos de áudio que estão disponíveis e sair"
 
-#: src/main.rs:112 src/main.rs:159 src/main.rs:213
+#: src/main.rs:105 src/main.rs:152 src/main.rs:206
 msgid "Specify the audio device to use"
 msgstr "Especificar o dispositivo de áudio a ser utilizado"
 
-#: src/main.rs:120 src/main.rs:167 src/main.rs:221
+#: src/main.rs:113 src/main.rs:160 src/main.rs:214
 msgid ""
 "Shazam interval between requests in seconds (increase if you are rate-"
 "limited)"
@@ -112,35 +112,35 @@ msgstr ""
 "Intervalo em segundos que o Shazam realizará novas solicitações (aumente o "
 "valor se você estiver próximo do limite da taxa de transferência)"
 
-#: src/main.rs:128 src/main.rs:175
+#: src/main.rs:121 src/main.rs:168
 msgid "Enable printing full song info in JSON"
 msgstr ""
 "Ativar a saída das informações completas da música com o formato ‘JSON’ "
 "(JavaScript Object Notation ou Notação de Objetos do JavaScript)"
 
-#: src/main.rs:135 src/main.rs:182
+#: src/main.rs:128 src/main.rs:175
 msgid "Enable printing full song info in the CSV format"
 msgstr ""
 "Ativar a saída das informações completas da música com o formato ‘CSV’ "
 "(Comma-Separated Values ou Valores Separados por Vírgulas)"
 
-#: src/main.rs:141 src/main.rs:261 src/main.rs:276
+#: src/main.rs:134 src/main.rs:254 src/main.rs:269
 msgid "Disable MPRIS support"
 msgstr "Desativar a funcionalidade do ‘MPRIS’"
 
-#: src/main.rs:146
+#: src/main.rs:139
 msgid "Recognize one song from a sound file or microphone and print its info."
 msgstr ""
 "Identificar a música a partir de um arquivo de áudio ou de um microfone e "
 "exibir as suas informações."
 
-#: src/main.rs:187
+#: src/main.rs:180
 msgid "Recognize a file instead of using mic input"
 msgstr ""
 "Identificar a música a partir de um arquivo de áudio em vez de utilizar o "
 "microfone"
 
-#: src/main.rs:192
+#: src/main.rs:185
 msgid ""
 "Generate a Shazam fingerprint from a sound file, perform song recognition "
 "towards Shazam's servers and print obtained information to the standard "
@@ -150,11 +150,11 @@ msgstr ""
 "arquivo de áudio, realizar a identificação das músicas utilizando os "
 "servidores do ‘Shazam’ e enviar as informações obtidas para a saída padrão."
 
-#: src/main.rs:196
+#: src/main.rs:189
 msgid "The audio file to recognize."
 msgstr "O arquivo de áudio a ser identificado."
 
-#: src/main.rs:201
+#: src/main.rs:194
 msgid ""
 "Recognize a currently playing song using the microphone and print obtained "
 "information to the standard output"
@@ -162,7 +162,7 @@ msgstr ""
 "Identificar a música que esteja sendo reproduzida por meio do microfone e "
 "enviar as informações recebidas para a saída padrão"
 
-#: src/main.rs:226
+#: src/main.rs:219
 msgid ""
 "Generate a Shazam fingerprint from a sound file, and print it to the "
 "standard output."
@@ -170,13 +170,13 @@ msgstr ""
 "Criar uma impressão digital do mesmo padrão do ‘Shazam’ a partir de um "
 "arquivo de áudio e enviar para a saída padrão."
 
-#: src/main.rs:230
+#: src/main.rs:223
 msgid "The .WAV or .MP3 file to generate an audio fingerprint for."
 msgstr ""
 "O arquivo com o formato ‘.WAV’ ou ‘.MP3’ para criar a impressão digital de "
 "áudio."
 
-#: src/main.rs:235
+#: src/main.rs:228
 msgid ""
 "Take a data-URI Shazam fingerprint, perform song recognition towards "
 "Shazam's servers and print obtained information to the standard output."
@@ -186,21 +186,21 @@ msgstr ""
 "‘Shazam’, realizar a identificação das músicas utilizando os servidores do "
 "‘Shazam’ e enviar as informações obtidas para a saída padrão."
 
-#: src/main.rs:239
+#: src/main.rs:232
 msgid "The data-URI Shazam fingerprint to recognize."
 msgstr "O URI de dados do mesmo padrão do ‘Shazam’ a ser identificado."
 
-#: src/main.rs:251
+#: src/main.rs:244
 msgid "The default action. Display a GUI."
 msgstr "A ação padrão é de exibir uma interface gráfica do usuário."
 
-#: src/main.rs:255 src/main.rs:270
+#: src/main.rs:248 src/main.rs:263
 msgid "An optional audio file to recognize on the launch of the application."
 msgstr ""
 "Um arquivo de áudio opcional que será identificado quando você iniciar o "
 "programa."
 
-#: src/main.rs:266
+#: src/main.rs:259
 msgid ""
 "Launch the GUI, but don't recognize audio through the microphone as soon as "
 "it is launched (rather than expecting the user to click on a button)."
@@ -244,57 +244,243 @@ msgid "Invalid sample rate passed when encoding Shazam packet"
 msgstr ""
 "A taxa da amostragem passada ao codificar o pacote do ‘Shazam’ não é válida"
 
-#: src/gui/main_window.rs:243
-msgid "Application error"
-msgstr "Ocorreu um erro no programa"
-
-#: src/gui/main_window.rs:264
-msgid "Network error"
-msgstr "Ocorreu um erro na conexão com a internet"
-
-#: src/gui/main_window.rs:305
-msgid "Unable to enable notification icon"
-msgstr "Não foi possível ativar o ícone das notificações"
-
-#: src/gui/main_window.rs:726 src/gui/main_window.rs:807
-msgid "Unable to enable MPRIS support"
-msgstr "A funcionalidade do ‘MPRIS’ não pôde ser ativada"
-
-#: src/gui/main_window.rs:829
-msgid "_Ok"
-msgstr "_Ok"
-
-#: src/gui/main_window.rs:909
-msgid "Song recognized"
-msgstr "A música foi identificada"
-
-#: src/gui/main_window.rs:1053
-msgid "Are you sure you want to wipe history?"
-msgstr "Você tem certeza de que quer apagar a histórico?"
-
-#: src/gui/main_window.rs:1059
-msgid "_Yes"
-msgstr "_Sim"
-
-#: src/gui/main_window.rs:1060
-msgid "_No"
-msgstr "_Não"
-
-#: src/gui/song_history_interface.rs:95
+#: src/gui/history_store.rs:33
 msgid "Error when reading the song history on the disk:"
 msgstr "Ocorreu um erro ao ler o histórico das músicas salvas:"
 
-#: src/gui/song_history_interface.rs:165
+#: src/gui/history_store.rs:114
 msgid "Error when reading the favorites on the disk:"
 msgstr "Ocorreu um erro ao ler os favoritos salvos:"
 
-#: src/plugins/ksni.rs:48
-msgid "Open SongRec"
-msgstr "Abrir o SongRec"
+#: src/gui/main_window.rs:319 src/gui/main_window.rs:387
+msgid "Unable to enable MPRIS support"
+msgstr "A funcionalidade do ‘MPRIS’ não pôde ser ativada"
 
-#: src/plugins/ksni.rs:56
-msgid "Quit..."
-msgstr "Sair..."
+#: src/gui/main_window.rs:404 src/gui/main_window.rs:407
+msgid "Application error"
+msgstr "Ocorreu um erro no programa"
+
+#: src/gui/main_window.rs:415 src/gui/main_window.rs:424
+msgid "Network error"
+msgstr "Ocorreu um erro na conexão com a internet"
+
+#: src/gui/main_window.rs:416 src/gui/qt_bridge.cpp:301
+msgid "ERROR: Your IP has been rate-limited"
+msgstr ""
+"Ocorreu um erro, porque o seu endereço de IP (Internet Protocol ou Protocolo "
+"de Internet) foi limitado pela taxa de transferência por causa da quantidade "
+"de requisições"
+
+#: src/gui/main_window.rs:425 src/gui/qt_bridge.cpp:300
+msgid "Shazam servers are not reachable, are you connected?"
+msgstr ""
+"Os servidores do ‘Shazam’ não estão respondendo, você tem certeza de que "
+"possui conexão com a internet?"
+
+#: src/gui/main_window.rs:512
+msgid "Song recognized"
+msgstr "A música foi identificada"
+
+#: src/gui/qt_bridge.cpp:249
+msgid "Recognize"
+msgstr ""
+
+#: src/gui/qt_bridge.cpp:250
+msgid "Favorites"
+msgstr "Favoritos"
+
+#: src/gui/qt_bridge.cpp:251
+msgid "Settings"
+msgstr "Configurações"
+
+#: src/gui/qt_bridge.cpp:254
+msgid "Main"
+msgstr ""
+
+#: src/gui/qt_bridge.cpp:257 src/gui/qt_bridge.cpp:307
+msgid "Recognize from file"
+msgstr "Identificar a partir de um arquivo"
+
+#: src/gui/qt_bridge.cpp:261
+msgid "Preferences..."
+msgstr ""
+
+#: src/gui/qt_bridge.cpp:269 src/gui/qt_bridge.cpp:389
+#: src/gui/qt_bridge.cpp:425
+msgid "Export to CSV"
+msgstr "Exportar para o formato ‘CSV’"
+
+#: src/gui/qt_bridge.cpp:270 src/gui/qt_bridge.cpp:614
+msgid "About..."
+msgstr "Sobre..."
+
+#: src/gui/qt_bridge.cpp:291
+msgid "Recognize songs"
+msgstr "Identificar as músicas"
+
+#: src/gui/qt_bridge.cpp:293
+msgid "Pick a file..."
+msgstr "Selecionar um arquivo..."
+
+#: src/gui/qt_bridge.cpp:298
+msgid "Recognize from microphone"
+msgstr "Identificar a partir do microfone"
+
+#: src/gui/qt_bridge.cpp:299
+msgid "Recognize from my speakers"
+msgstr "Identificar a partir do alto-falante"
+
+#: src/gui/qt_bridge.cpp:334
+msgid "Recognition results"
+msgstr "Resultados das músicas que foram identificadas"
+
+#: src/gui/qt_bridge.cpp:341 src/gui/qt_bridge.cpp:587
+msgid "Search on YouTube"
+msgstr "Pesquisar no YouTube"
+
+#: src/gui/qt_bridge.cpp:360
+msgid "Audio input"
+msgstr "Entrada do áudio"
+
+#: src/gui/qt_bridge.cpp:363
+msgid "Refresh available devices"
+msgstr "Recarregar os dispositivos que estão disponíveis"
+
+#: src/gui/qt_bridge.cpp:364
+msgid "Volume:"
+msgstr "Volume:"
+
+#: src/gui/qt_bridge.cpp:367
+msgid "Device"
+msgstr "Dispositivo"
+
+#: src/gui/qt_bridge.cpp:384
+msgid "Recognition history"
+msgstr "Histórico das identificações"
+
+#: src/gui/qt_bridge.cpp:390
+msgid "Delete history"
+msgstr "Excluir o histórico"
+
+#: src/gui/qt_bridge.cpp:396
+msgid "Are you sure you want to wipe history?"
+msgstr "Você tem certeza de que quer apagar a histórico?"
+
+#: src/gui/qt_bridge.cpp:442
+msgid "General preferences"
+msgstr "Preferências gerais"
+
+#: src/gui/qt_bridge.cpp:444
+msgid "Show notifications"
+msgstr "Exibir as notificações"
+
+#: src/gui/qt_bridge.cpp:445
+msgid "Notify when a new song is recognized or network error is encountered"
+msgstr ""
+"Notificar quando uma nova música for reconhecida ou quando ocorrer um erro "
+"na conexão com a internet"
+
+#: src/gui/qt_bridge.cpp:447
+msgid "Enable MPRIS"
+msgstr "Ativar o ‘MPRIS’"
+
+#: src/gui/qt_bridge.cpp:448
+msgid ""
+"MPRIS will display information about recognized songs in places like the "
+"GNOME or KDE control panel"
+msgstr ""
+"O ‘MPRIS’ exibirá as informações sobre as músicas que foram reconhecidas nos "
+"locais como no painel de controle do GNOME ou do KDE"
+
+#: src/gui/qt_bridge.cpp:451
+msgid "Minimize to system tray"
+msgstr "Minimizar para a bandeja do sistema"
+
+#: src/gui/qt_bridge.cpp:452
+msgid ""
+"When closing the window, minimize to system tray using Qt instead of closing "
+"the app."
+msgstr ""
+
+#: src/gui/qt_bridge.cpp:454
+msgid "No duplicates in history"
+msgstr "Não há duplicatas no histórico"
+
+#: src/gui/qt_bridge.cpp:455
+msgid ""
+"Bump a song to the top of the history list and remove the former entry when "
+"the same song is detected multiple times"
+msgstr ""
+"Impulsionar uma música para a parte superior da lista do histórico e remover "
+"a entrada anterior quando a mesma música for detectada várias vezes"
+
+#: src/gui/qt_bridge.cpp:476
+msgid "Network preferences"
+msgstr "Preferências da conexão de rede"
+
+#: src/gui/qt_bridge.cpp:484
+msgid "Shazam interval between requests in seconds"
+msgstr "Intervalo em segundos entre as solicitações do Shazam"
+
+#: src/gui/qt_bridge.cpp:485
+msgid "Shazam buffer size in seconds"
+msgstr "Tamanho em segundos do ‘buffer’ do Shazam"
+
+#: src/gui/qt_bridge.cpp:502
+msgid "Song name"
+msgstr "Nome da música"
+
+#: src/gui/qt_bridge.cpp:502
+msgid "Album"
+msgstr "Álbum"
+
+#: src/gui/qt_bridge.cpp:502
+msgid "Recognition date"
+msgstr "Data da identificação"
+
+#: src/gui/qt_bridge.cpp:537
+msgid "Add to Favorites"
+msgstr "Adicionar aos favoritos"
+
+#: src/gui/qt_bridge.cpp:542
+msgid "Delete from History"
+msgstr "Excluir do histórico"
+
+#: src/gui/qt_bridge.cpp:561
+msgid "Remove from Favorites"
+msgstr "Remover dos favoritos"
+
+#: src/gui/qt_bridge.cpp:582
+msgid "Copy artist and track"
+msgstr "Copiar o nome do artista e o título da música"
+
+#: src/gui/qt_bridge.cpp:583
+msgid "Copy artist"
+msgstr "Copiar o nome do artista"
+
+#: src/gui/qt_bridge.cpp:584
+msgid "Copy track name"
+msgstr "Copiar o título da música"
+
+#: src/gui/qt_bridge.cpp:585
+msgid "Copy album"
+msgstr "Copiar o nome do álbum"
+
+#: src/gui/qt_bridge.cpp:591
+msgid "Select a file to recognize"
+msgstr "Escolha um arquivo de áudio que você quer identificar"
+
+#: src/gui/qt_bridge.cpp:636
+msgid "Debug information"
+msgstr ""
+
+#: src/gui/qt_bridge.cpp:656
+msgid "Show window"
+msgstr ""
+
+#: src/gui/qt_bridge.cpp:661
+msgid "Quit"
+msgstr ""
 
 #: packaging/freedesktop/re.fossplant.songrec.desktop.in:15
 msgid "SongRec"
@@ -307,266 +493,10 @@ msgstr ""
 "semelhante ao ‘Shazam’, que foi escrito com a linguagem de programação ‘Rust’"
 
 #: packaging/freedesktop/re.fossplant.songrec.desktop.in:19
-msgid "Rust;GTK;Shazam;Client;Audio;Song;Recognition;Fingerprinting;"
+msgid "Rust;Shazam;Client;Audio;Song;Recognition;Fingerprinting;"
 msgstr ""
-"Rust;GTK;Shazam;Cliente;Áudio;Som;Música;Trilha;Faixa;Identificador;Identificação;Reconhecimento;Detecção;Detectar;Descoberta;Descobrir;Impressão "
+"Rust;Shazam;Cliente;Áudio;Som;Música;Trilha;Faixa;Identificador;Identificação;Reconhecimento;Detecção;Detectar;Descoberta;Descobrir;Impressão "
 "Digital;Qual é a Música;"
-
-#: src/gui/interface.ui:32
-msgid "Recognize songs"
-msgstr "Identificar as músicas"
-
-#: src/gui/interface.ui:38
-msgid "Recognize from file"
-msgstr "Identificar a partir de um arquivo"
-
-#: src/gui/interface.ui:45
-msgid "Pick a file..."
-msgstr "Selecionar um arquivo..."
-
-#: src/gui/interface.ui:72
-msgid "Recognize from microphone"
-msgstr "Identificar a partir do microfone"
-
-#: src/gui/interface.ui:81
-msgid "Recognize from my speakers"
-msgstr "Identificar a partir do alto-falante"
-
-#: src/gui/interface.ui:88
-msgid "Shazam servers are not reachable, are you connected?"
-msgstr ""
-"Os servidores do ‘Shazam’ não estão respondendo, você tem certeza de que "
-"possui conexão com a internet?"
-
-#: src/gui/interface.ui:99
-msgid "ERROR: Your IP has been rate-limited"
-msgstr ""
-"Ocorreu um erro, porque o seu endereço de IP (Internet Protocol ou Protocolo "
-"de Internet) foi limitado pela taxa de transferência por causa da quantidade "
-"de requisições"
-
-#: src/gui/interface.ui:112
-msgid "Recognition results"
-msgstr "Resultados das músicas que foram identificadas"
-
-#: src/gui/interface.ui:151 src/gui/interface.ui:640 src/gui/interface.ui:683
-msgid "Search on YouTube"
-msgstr "Pesquisar no YouTube"
-
-#: src/gui/interface.ui:158
-msgid "Search..."
-msgstr "Pesquisar..."
-
-#: src/gui/interface.ui:179
-msgid "Refresh available devices"
-msgstr "Recarregar os dispositivos que estão disponíveis"
-
-#: src/gui/interface.ui:182
-msgid "Audio input"
-msgstr "Entrada do áudio"
-
-#: src/gui/interface.ui:208
-msgid "Device"
-msgstr "Dispositivo"
-
-#: src/gui/interface.ui:226
-msgid "Volume:"
-msgstr "Volume:"
-
-#: src/gui/interface.ui:248
-msgid "History options..."
-msgstr "Opções do histórico..."
-
-#: src/gui/interface.ui:251
-msgid "Recognition history"
-msgstr "Histórico das identificações"
-
-#: src/gui/interface.ui:279 src/gui/interface.ui:389
-msgid "Song name"
-msgstr "Nome da música"
-
-#: src/gui/interface.ui:292 src/gui/interface.ui:402
-msgid "Album"
-msgstr "Álbum"
-
-#: src/gui/interface.ui:306 src/gui/interface.ui:416
-msgid "Recognition date"
-msgstr "Data da identificação"
-
-#: src/gui/interface.ui:323
-msgid "View favorites"
-msgstr "Exibir os favoritos"
-
-#: src/gui/interface.ui:350
-msgid "Application menu"
-msgstr "Menu do programa"
-
-#: src/gui/interface.ui:434 src/gui/interface.ui:600
-msgid "Export to CSV"
-msgstr "Exportar para o formato ‘CSV’"
-
-#: src/gui/interface.ui:444
-msgid "Favorites"
-msgstr "Favoritos"
-
-#: src/gui/interface.ui:455
-msgid "General preferences"
-msgstr "Preferências gerais"
-
-#: src/gui/interface.ui:459
-msgid "Notify when a new song is recognized or network error is encountered"
-msgstr ""
-"Notificar quando uma nova música for reconhecida ou quando ocorrer um erro "
-"na conexão com a internet"
-
-#: src/gui/interface.ui:460 src/gui/interface.ui:568
-msgid "Show notifications"
-msgstr "Exibir as notificações"
-
-#: src/gui/interface.ui:467
-msgid ""
-"MPRIS will display information about recognized songs in places like the "
-"GNOME or KDE control panel"
-msgstr ""
-"O ‘MPRIS’ exibirá as informações sobre as músicas que foram reconhecidas nos "
-"locais como no painel de controle do GNOME ou do KDE"
-
-#: src/gui/interface.ui:468
-msgid "Enable MPRIS"
-msgstr "Ativar o ‘MPRIS’"
-
-#: src/gui/interface.ui:475
-msgid ""
-"When closing the window, minimize to system tray using KSNI instead of "
-"closing the app. Please note that you may have to increase the \"request "
-"interval\" setting when leaving SongRec running in the background to reduce "
-"your changes of getting rate-limited."
-msgstr ""
-"Ao fechar a janela, minimize-a para a bandeja do sistema utilizando o ‘KSNI’ "
-"em vez de fechar o programa. Observe que talvez seja necessário aumentar os "
-"valores da configuração do ‘intervalo das requisições’ ao deixar o SongRec "
-"em execução em segundo plano para reduzir as chances de atingir a limitação "
-"da taxa de transferência."
-
-#: src/gui/interface.ui:476
-msgid "Minimize to system tray"
-msgstr "Minimizar para a bandeja do sistema"
-
-#: src/gui/interface.ui:483
-msgid ""
-"Bump a song to the top of the history list and remove the former entry when "
-"the same song is detected multiple times"
-msgstr ""
-"Impulsionar uma música para a parte superior da lista do histórico e remover "
-"a entrada anterior quando a mesma música for detectada várias vezes"
-
-#: src/gui/interface.ui:484
-msgid "No duplicates in history"
-msgstr "Não há duplicatas no histórico"
-
-#: src/gui/interface.ui:491
-msgid "Network preferences"
-msgstr "Preferências da conexão de rede"
-
-#: src/gui/interface.ui:508
-msgid "By default 8, increase if you are rate-limited"
-msgstr ""
-"Por padrão, o valor é 8. Se você atingiu o limite da taxa de transferência "
-"aumente o valor"
-
-#: src/gui/interface.ui:509
-msgid "Shazam interval between requests in seconds"
-msgstr "Intervalo em segundos entre as solicitações do Shazam"
-
-#: src/gui/interface.ui:529
-msgid ""
-"By default the last 12 seconds of music are fingerprinted and sent to "
-"Shazam. Editing may have an impact on reliability"
-msgstr ""
-"Por padrão, os últimos 12 segundos da música são identificados e enviados ao "
-"Shazam. A edição pode afetar a confiabilidade do processo"
-
-#: src/gui/interface.ui:530
-msgid "Shazam buffer size in seconds"
-msgstr "Tamanho em segundos do ‘buffer’ do Shazam"
-
-#: src/gui/interface.ui:544
-msgid "Settings"
-msgstr "Configurações"
-
-#: src/gui/interface.ui:572
-msgid "_Preferences..."
-msgstr "_Preferências..."
-
-#: src/gui/interface.ui:579
-msgid "About..."
-msgstr "Sobre..."
-
-#: src/gui/interface.ui:604
-msgid "Delete history"
-msgstr "Excluir o histórico"
-
-#: src/gui/interface.ui:608
-msgid "Select a file to recognize"
-msgstr "Escolha um arquivo de áudio que você quer identificar"
-
-#: src/gui/interface.ui:618 src/gui/interface.ui:661
-msgid "Copy artist and track"
-msgstr "Copiar o nome do artista e o título da música"
-
-#: src/gui/interface.ui:623 src/gui/interface.ui:666
-msgid "Copy artist"
-msgstr "Copiar o nome do artista"
-
-#: src/gui/interface.ui:628 src/gui/interface.ui:671
-msgid "Copy track name"
-msgstr "Copiar o título da música"
-
-#: src/gui/interface.ui:633 src/gui/interface.ui:676
-msgid "Copy album"
-msgstr "Copiar o nome do álbum"
-
-#: src/gui/interface.ui:647
-msgid "Delete from History"
-msgstr "Excluir do histórico"
-
-#: src/gui/interface.ui:652
-msgid "Add to Favorites"
-msgstr "Adicionar aos favoritos"
-
-#: src/gui/interface.ui:690
-msgid "Remove from Favorites"
-msgstr "Remover dos favoritos"
-
-#: src/gui/interface.ui:700
-msgctxt "\"General\" section in the Shortcuts window"
-msgid "General"
-msgstr ""
-
-#: src/gui/interface.ui:705
-msgctxt "In the shortcuts window"
-msgid "Close the application"
-msgstr ""
-
-#: src/gui/interface.ui:712
-msgctxt "In the shortcuts window"
-msgid "Recognize from a file"
-msgstr ""
-
-#: src/gui/interface.ui:719
-msgctxt "In the shortcuts window"
-msgid "Show preferences"
-msgstr ""
-
-#: src/gui/interface.ui:726
-msgctxt "In the shortcuts window"
-msgid "Display shortcuts"
-msgstr ""
-
-#: src/gui/interface.ui:733
-msgctxt "win.show-menu"
-msgid "Show menu"
-msgstr ""
 
 #: packaging/freedesktop/re.fossplant.songrec.metainfo.xml.in:11
 msgid "Recognize songs from audio easily"
@@ -621,6 +551,63 @@ msgstr ""
 #: packaging/freedesktop/re.fossplant.songrec.metainfo.xml.in:33
 msgid "SongRec's main window, on GNOME in dark mode"
 msgstr ""
+
+#~ msgid "Unable to enable notification icon"
+#~ msgstr "Não foi possível ativar o ícone das notificações"
+
+#~ msgid "_Ok"
+#~ msgstr "_Ok"
+
+#~ msgid "_Yes"
+#~ msgstr "_Sim"
+
+#~ msgid "_No"
+#~ msgstr "_Não"
+
+#~ msgid "Open SongRec"
+#~ msgstr "Abrir o SongRec"
+
+#~ msgid "Quit..."
+#~ msgstr "Sair..."
+
+#~ msgid "Search..."
+#~ msgstr "Pesquisar..."
+
+#~ msgid "History options..."
+#~ msgstr "Opções do histórico..."
+
+#~ msgid "View favorites"
+#~ msgstr "Exibir os favoritos"
+
+#~ msgid "Application menu"
+#~ msgstr "Menu do programa"
+
+#~ msgid ""
+#~ "When closing the window, minimize to system tray using KSNI instead of "
+#~ "closing the app. Please note that you may have to increase the \"request "
+#~ "interval\" setting when leaving SongRec running in the background to "
+#~ "reduce your changes of getting rate-limited."
+#~ msgstr ""
+#~ "Ao fechar a janela, minimize-a para a bandeja do sistema utilizando o "
+#~ "‘KSNI’ em vez de fechar o programa. Observe que talvez seja necessário "
+#~ "aumentar os valores da configuração do ‘intervalo das requisições’ ao "
+#~ "deixar o SongRec em execução em segundo plano para reduzir as chances de "
+#~ "atingir a limitação da taxa de transferência."
+
+#~ msgid "By default 8, increase if you are rate-limited"
+#~ msgstr ""
+#~ "Por padrão, o valor é 8. Se você atingiu o limite da taxa de "
+#~ "transferência aumente o valor"
+
+#~ msgid ""
+#~ "By default the last 12 seconds of music are fingerprinted and sent to "
+#~ "Shazam. Editing may have an impact on reliability"
+#~ msgstr ""
+#~ "Por padrão, os últimos 12 segundos da música são identificados e enviados "
+#~ "ao Shazam. A edição pode afetar a confiabilidade do processo"
+
+#~ msgid "_Preferences..."
+#~ msgstr "_Preferências..."
 
 #~ msgid "Using device"
 #~ msgstr "Utilizando o dispositivo"
@@ -680,13 +667,13 @@ msgstr ""
 #~ msgstr "Sobre"
 
 #~ msgid ""
-#~ "Help translating https://github.com/marin-m/SongRec/tree/master/"
+#~ "Help translating https://github.com/awsms/SongRec/tree/master/"
 #~ "translations#readme"
 #~ msgstr ""
 #~ "Tradutores voluntários do idioma Português do Brasil:\n"
 #~ "marcelocripe <marcelocripe@gmail.com>, 2024 a 2026.\n"
 #~ "Por favor, ajude a traduzir o programa ‘SongRec’ na página eletrônica\n"
-#~ "https://github.com/marin-m/SongRec/tree/master/translations#readme"
+#~ "https://github.com/awsms/SongRec/tree/master/translations#readme"
 
 #~ msgid "Enable notifications"
 #~ msgstr "Ativar as notificações"

@@ -230,11 +230,8 @@ fn main() {
 
     std::fs::create_dir_all(&out_dir).unwrap();
 
-    glib_build_tools::compile_resources(
-        &["src/gui"],
-        "src/gui/resources.gresource.xml",
-        "compiled.gresource",
-    );
+    #[cfg(feature = "gui")]
+    build_qt_bridge();
 
     clap_mangen::generate_to(app!(), &out_dir).unwrap();
 
@@ -246,6 +243,67 @@ fn main() {
             gz.write_all(&std::fs::read(&path_str).unwrap()).unwrap();
             gz.finish().unwrap();
             std::fs::remove_file(path_str).unwrap();
+        }
+    }
+}
+
+#[cfg(feature = "gui")]
+fn pkg_config(args: &[&str]) -> String {
+    let output = std::process::Command::new("pkg-config")
+        .args(args)
+        .output()
+        .unwrap_or_else(|error| {
+            panic!(
+                "Unable to run pkg-config for Qt6. Install Qt6 development packages: {}",
+                error
+            )
+        });
+
+    if !output.status.success() {
+        panic!(
+            "pkg-config failed for Qt6: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    String::from_utf8(output.stdout).unwrap()
+}
+
+#[cfg(feature = "gui")]
+fn build_qt_bridge() {
+    println!("cargo:rerun-if-changed=src/gui/qt_bridge.cpp");
+    println!("cargo:rerun-if-changed=src/gui/qt_bridge.h");
+
+    let cflags = pkg_config(&["--cflags", "Qt6Widgets", "Qt6Gui", "Qt6Core"]);
+    let mut build = cc::Build::new();
+    build.cpp(true);
+    build.std("c++17");
+    build.file("src/gui/qt_bridge.cpp");
+
+    for flag in cflags.split_whitespace() {
+        if let Some(path) = flag.strip_prefix("-I") {
+            build.include(path);
+        } else if let Some(definition) = flag.strip_prefix("-D") {
+            if let Some((key, value)) = definition.split_once('=') {
+                build.define(key, Some(value));
+            } else {
+                build.define(definition, None);
+            }
+        } else {
+            build.flag(flag);
+        }
+    }
+
+    build.compile("songrec_qt_bridge");
+
+    let libs = pkg_config(&["--libs", "Qt6Widgets", "Qt6Gui", "Qt6Core"]);
+    for flag in libs.split_whitespace() {
+        if let Some(path) = flag.strip_prefix("-L") {
+            println!("cargo:rustc-link-search=native={}", path);
+        } else if let Some(library) = flag.strip_prefix("-l") {
+            println!("cargo:rustc-link-lib={}", library);
+        } else if flag.starts_with("-Wl,") {
+            println!("cargo:rustc-link-arg={}", flag);
         }
     }
 }

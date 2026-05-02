@@ -56,7 +56,7 @@ flatpak run re.fossplant.songrec
 
 Note: It is not mandatory, but if you want to be able to recognize more formats than WAV, OGG, FLAC and MP3, you should ensure that you have the `ffmpeg` package installed.
 
-Note: You may remove dependencies over GTK+, Pulseaudio/PipeWire's libpulse or DBus MPRIS through editing the `-F` flag passed to `cargo`.
+Note: You may remove dependencies over the Qt GUI, Pulseaudio/PipeWire's libpulse or DBus MPRIS through editing the `-F` flag passed to `cargo`.
 
 ## Compilation
 
@@ -136,20 +136,20 @@ rustup update
 Debian and Ubuntu:
 
 ```bash
-sudo apt install build-essential libasound2-dev libpipewire-0.3-dev libclang-dev libpulse-dev libgtk-4-dev libsoup-3.0-dev libadwaita-1-dev libdbus-1-dev gettext sed
+sudo apt install build-essential libasound2-dev libpipewire-0.3-dev libclang-dev libpulse-dev qt6-base-dev libsoup-3.0-dev libdbus-1-dev gettext sed
 ```
 
 Archlinux:
 
 ```bash
-sudo pacman -S pkgconf git gtk4 libadwaita libsoup3 alsa-lib libpulse libpipewire clang openssl ffmpeg gettext sed
+sudo pacman -S pkgconf git qt6-base libsoup3 alsa-lib libpulse libpipewire clang openssl ffmpeg gettext sed
 ```
 
 Fedora Linux:
 
 ```shell
 sudo dnf groupinstall "Development Tools"
-sudo dnf install alsa-lib-devel pipewire-devel clang-devel pulseaudio-libs-devel pkgconf-pkg-config glib gtk4-devel libsoup3-devel libadwaita-devel dbus-devel openssl-devel gettext sed
+sudo dnf install alsa-lib-devel pipewire-devel clang-devel pulseaudio-libs-devel pkgconf-pkg-config glib qt6-qtbase-devel libsoup3-devel dbus-devel openssl-devel gettext sed
 ```
 
 MSYS2 with MINGW64 (Windows XP+):
@@ -160,14 +160,14 @@ MSYS2 with MINGW64 (Windows XP+):
 #   winget install --id Git.Git -e --source winget
 # (restart PowerShell)
 #   cd C:\msys64\home\*
-#   git clone https://github.com/marin-m/SongRec.git SongRec-main
-pacman -Sy unzip mingw-w64-x86_64-gettext-runtime mingw-w64-x86_64-gcc mingw-w64-x86_64-libadwaita mingw-w64-x86_64-adwaita-icon-theme mingw-w64-x86_64-glib2 mingw-w64-x86_64-gtk4 mingw-w64-x86_64-pkgconf mingw-w64-x86_64-dbus mingw-w64-x86_64-openssl mingw-w64-x86_64-libsoup3 mingw-w64-x86_64-ffmpeg
+#   git clone https://github.com/awsms/SongRec.git SongRec-main
+pacman -Sy unzip mingw-w64-x86_64-gettext-runtime mingw-w64-x86_64-gcc mingw-w64-x86_64-qt6-base mingw-w64-x86_64-glib2 mingw-w64-x86_64-pkgconf mingw-w64-x86_64-dbus mingw-w64-x86_64-openssl mingw-w64-x86_64-libsoup3 mingw-w64-x86_64-ffmpeg
 ```
 
 MSYS2 with UCRT64 (Windows 10+):
 
 ```bash
-pacman -Sy unzip mingw-w64-ucrt-x86_64-gettext-runtime mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-libadwaita mingw-w64-ucrt-x86_64-adwaita-icon-theme mingw-w64-ucrt-x86_64-glib2 mingw-w64-ucrt-x86_64-gtk4 mingw-w64-ucrt-x86_64-pkgconf mingw-w64-ucrt-x86_64-dbus mingw-w64-ucrt-x86_64-openssl mingw-w64-ucrt-x86_64-libsoup3 mingw-w64-ucrt-x86_64-ffmpeg
+pacman -Sy unzip mingw-w64-ucrt-x86_64-gettext-runtime mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-qt6-base mingw-w64-ucrt-x86_64-glib2 mingw-w64-ucrt-x86_64-pkgconf mingw-w64-ucrt-x86_64-dbus mingw-w64-ucrt-x86_64-openssl mingw-w64-ucrt-x86_64-libsoup3 mingw-w64-ucrt-x86_64-ffmpeg
 ```
 
 NOTE: macOS is not officially supported. You may have to first install [XQuartz](https://www.xquartz.org/), export the `GSK_RENDERER=cairo` environment variable, and other tricks to have the application working.
@@ -175,7 +175,7 @@ NOTE: macOS is not officially supported. You may have to first install [XQuartz]
 MacPorts (macOS):
 
 ```bash
-sudo port install libadwaita gtk4 libsoup ffmpeg gmake cctools +xcode
+sudo port install qt6-qtbase libsoup ffmpeg gmake cctools +xcode
 # Note: always install/use gettext from brew, cf.: https://github.com/gettext-rs/gettext-rs/issues/140
 brew install gettext
 export GETTEXT_DIR=/opt/homebrew
@@ -184,20 +184,20 @@ export GETTEXT_DIR=/opt/homebrew
 Homebrew (macOS 14+):
 
 ```bash
-brew install libadwaita gtk4 libsoup ffmpeg gettext
+brew install qt libsoup ffmpeg gettext
 export GETTEXT_DIR=/opt/homebrew
 ```
 
 Void Linux (libressl):
 
 ```shell
-sudo xbps-install base-devel alsa-lib-devel pipewire-devel clang-devel pulseaudio-devel gtk4-devel libsoup3-devel libadwaita-devel dbus-devel libressl-devel
+sudo xbps-install base-devel alsa-lib-devel pipewire-devel clang-devel pulseaudio-devel qt6-base-devel libsoup3-devel dbus-devel libressl-devel
 ```
 
 Void Linux (openssl):
 
 ```shell
-sudo xbps-install base-devel alsa-lib-devel pipewire-devel clang-devel pulseaudio-devel gtk4-devel libsoup3-devel libadwaita-devel dbus-devel openssl-devel
+sudo xbps-install base-devel alsa-lib-devel pipewire-devel clang-devel pulseaudio-devel qt6-base-devel libsoup3-devel dbus-devel openssl-devel
 ```
 
 ### Compiling the project
@@ -213,7 +213,7 @@ cargo install songrec --no-default-features -F gui,ffmpeg
 songrec
 
 # For the Github tree:
-git clone https://github.com/marin-m/songrec
+git clone https://github.com/awsms/SongRec
 cd songrec
 cp -a .github/hooks/* .git/hooks/ # Or (less secure): git config core.hooksPath .github/hooks
 # On Linux:
@@ -225,14 +225,14 @@ cargo run --release --no-default-features -F gui,ffmpeg
 
 For the latter, you will then find the project's binary (that you will be able to move or execute directly) at `target/release/songrec`.
 
-Note: You may remove dependencies over GTK+, Pulseaudio/PipeWire's libpulse or DBus MPRIS through editing the `-F` flag passed to `cargo`.
+Note: You may remove dependencies over the Qt GUI, Pulseaudio/PipeWire's libpulse or DBus MPRIS through editing the `-F` flag passed to `cargo`.
 
 ### Building the Snap package
 
 When building the Snap package locally, be sure to connect the `:audio-record` interface manually so that the application works:
 
 ```bash
-git clone https://github.com/marin-m/songrec
+git clone https://github.com/awsms/SongRec
 cd songrec
 snapcraft pack
 sudo snap remove --purge songrec
@@ -302,13 +302,13 @@ This does not suffice to represent anything hearable alone; that means that no a
 
 **A**: Unchecking "Process all input/output streams" in "Easy Effects > Preferences > Audio" should solve this issue.
 
-See: https://github.com/marin-m/SongRec/issues/207 + https://github.com/wwmm/easyeffects/issues/4517
+See: https://github.com/awsms/SongRec/issues/207 + https://github.com/wwmm/easyeffects/issues/4517
 
 **Q**: What does "A backend-specific error has occurred: no node available" mean?
 
 **A**: You have PulseAudio and PipeWire both installed on your Linux setup and they are conflicting. I recommend uninstalling PulseAudio and installing the compatibility layer packet called `pipewire-pulse` or `pipewire-pulseaudio`, depending on your distribution, instead.
 
-See: https://github.com/marin-m/SongRec/issues/265 + https://github.com/RustAudio/cpal/issues/1170
+See: https://github.com/awsms/SongRec/issues/265 + https://github.com/RustAudio/cpal/issues/1170
 
 ## Contributing
 
@@ -319,4 +319,3 @@ Please follow the [GNOME Code of conduct](https://conduct.gnome.org/) when inte
 This software is released under the [GNU GPL v3](https://www.gnu.org/licenses/gpl-3.0.html) license. It was created with the intent of providing interoperability between the remote Shazam services and Linux-based deskop systems.
 
 Please note that in certain countries located outside of the European Union, especially the United States, software patents may apply.
-

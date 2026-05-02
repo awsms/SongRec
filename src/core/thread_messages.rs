@@ -33,7 +33,7 @@ pub struct SongRecognizedMessage {
     pub shazam_json: String,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct DeviceListItem {
     pub inner_name: String,
     pub display_name: String,
@@ -45,8 +45,6 @@ pub struct DeviceListItem {
 #[derive(Debug)]
 pub enum GUIMessage {
     ErrorMessage(String),
-    ShowWindow,
-    QuitApplication,
     // A list of audio devices, received from the microphone thread
     // because CPAL can't be called from the same thread as the GUI
     // under Windows
@@ -55,8 +53,6 @@ pub enum GUIMessage {
     UpdatePreference(Preferences),
     NetworkStatus(bool),  // Is the network reachable?
     RateLimitState(bool), // Are we rate-limited?
-    #[cfg(feature = "gui")]
-    WipeSongHistory,
     #[cfg(feature = "gui")]
     AppendToLog(String),
     MicrophoneRecording,
