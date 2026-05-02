@@ -1,0 +1,887 @@
+#include "qt_bridge.h"
+
+#include <QtCore/QByteArray>
+#include <QtCore/QMetaObject>
+#include <QtCore/QPoint>
+#include <QtCore/QSignalBlocker>
+#include <QtCore/QUrl>
+#include <QtCore/QUrlQuery>
+#include <QtGui/QCloseEvent>
+#include <QtGui/QClipboard>
+#include <QtGui/QDesktopServices>
+#include <QtGui/QGuiApplication>
+#include <QtGui/QIcon>
+#include <QtGui/QKeySequence>
+#include <QtGui/QPixmap>
+#include <QtGui/QAction>
+#include <QtWidgets/QAbstractItemView>
+#include <QtWidgets/QApplication>
+#include <QtWidgets/QCheckBox>
+#include <QtWidgets/QComboBox>
+#include <QtWidgets/QDialog>
+#include <QtWidgets/QDialogButtonBox>
+#include <QtWidgets/QFileDialog>
+#include <QtWidgets/QFormLayout>
+#include <QtWidgets/QGridLayout>
+#include <QtWidgets/QGroupBox>
+#include <QtWidgets/QHBoxLayout>
+#include <QtWidgets/QHeaderView>
+#include <QtWidgets/QLabel>
+#include <QtWidgets/QMainWindow>
+#include <QtWidgets/QMenu>
+#include <QtWidgets/QMessageBox>
+#include <QtWidgets/QProgressBar>
+#include <QtWidgets/QPushButton>
+#include <QtWidgets/QScrollArea>
+#include <QtWidgets/QSpinBox>
+#include <QtWidgets/QSplitter>
+#include <QtWidgets/QSystemTrayIcon>
+#include <QtWidgets/QTabWidget>
+#include <QtWidgets/QTableWidget>
+#include <QtWidgets/QTableWidgetItem>
+#include <QtWidgets/QTextEdit>
+#include <QtWidgets/QToolButton>
+#include <QtWidgets/QToolBar>
+#include <QtWidgets/QVBoxLayout>
+#include <libintl.h>
+
+#include <algorithm>
+#include <memory>
+#include <vector>
+
+namespace {
+
+constexpr int RecordingOff = 0;
+constexpr int RecordingMicrophone = 1;
+constexpr int RecordingLoopback = 2;
+
+constexpr int BoolPreferenceNotifications = 0;
+constexpr int BoolPreferenceMpris = 1;
+constexpr int BoolPreferenceSystray = 2;
+constexpr int BoolPreferenceNoDuplicates = 3;
+
+constexpr int U64PreferenceRequestInterval = 0;
+constexpr int U64PreferenceBufferSize = 1;
+
+QString gt(const char *text) {
+    return QString::fromUtf8(gettext(text));
+}
+
+QString from_cstr(const char *text) {
+    return QString::fromUtf8(text ? text : "");
+}
+
+struct DeviceRecord {
+    QString display_name;
+    QString inner_name;
+    bool is_monitor = false;
+};
+
+struct TableRecord {
+    QString song_name;
+    QString album;
+    QString track_key;
+    QString release_year;
+    QString genre;
+    QString recognition_date;
+};
+
+QString artist_part(const QString &song_name) {
+    const int separator = song_name.indexOf(QStringLiteral(" - "));
+    if (separator >= 0) {
+        return song_name.left(separator);
+    }
+    return song_name;
+}
+
+QString track_part(const QString &song_name) {
+    const int separator = song_name.indexOf(QStringLiteral(" - "));
+    if (separator >= 0) {
+        return song_name.mid(separator + 3);
+    }
+    return song_name;
+}
+
+void copy_text(const QString &text) {
+    if (QGuiApplication::clipboard()) {
+        QGuiApplication::clipboard()->setText(text);
+    }
+}
+
+class SongRecWindow : public QMainWindow {
+public:
+    SongRecWindow(SongRecQtCallbacks callbacks, SongRecQtOptions options)
+        : callbacks_(callbacks),
+          icon_path_(from_cstr(options.icon_path)),
+          history_csv_path_(from_cstr(options.history_csv_path)),
+          favorites_csv_path_(from_cstr(options.favorites_csv_path)),
+          version_(from_cstr(options.version)),
+          systray_enabled_(options.systray_enabled != 0) {
+        setWindowTitle(QStringLiteral("SongRec"));
+        resize(977, 570);
+
+        if (!icon_path_.isEmpty()) {
+            const QIcon icon(icon_path_);
+            setWindowIcon(icon);
+            QGuiApplication::setWindowIcon(icon);
+        }
+
+        build_ui(options);
+        build_tray();
+        set_systray_enabled(systray_enabled_);
+        set_recording_mode(options.initial_recording ? RecordingMicrophone : RecordingOff);
+    }
+
+    void emit_ready() {
+        if (callbacks_.ready) {
+            callbacks_.ready(callbacks_.userdata);
+        }
+    }
+
+    void set_busy(bool busy) {
+        recognize_file_button_->setEnabled(!busy);
+        busy_bar_->setVisible(busy);
+    }
+
+    void set_devices(const std::vector<DeviceRecord> &devices, int selected_index, int recording_mode) {
+        devices_ = devices;
+        const bool has_monitor = std::any_of(devices_.begin(), devices_.end(), [](const DeviceRecord &device) {
+            return device.is_monitor;
+        });
+
+        QSignalBlocker blocker(device_combo_);
+        device_combo_->clear();
+        for (const DeviceRecord &device : devices_) {
+            device_combo_->addItem(device.display_name);
+        }
+        if (selected_index >= 0 && selected_index < device_combo_->count()) {
+            device_combo_->setCurrentIndex(selected_index);
+        }
+
+        loopback_check_->setVisible(has_monitor);
+        set_recording_mode(recording_mode);
+    }
+
+    void set_recording_mode(int mode) {
+        recording_mode_ = mode;
+        {
+            QSignalBlocker microphone_blocker(microphone_check_);
+            QSignalBlocker loopback_blocker(loopback_check_);
+            microphone_check_->setChecked(mode == RecordingMicrophone);
+            loopback_check_->setChecked(mode == RecordingLoopback);
+        }
+
+        const bool active = mode != RecordingOff;
+        audio_input_group_->setVisible(active && device_combo_->count() > 0);
+        volume_label_->setVisible(active);
+        volume_bar_->setVisible(active);
+        if (!active) {
+            volume_bar_->setValue(0);
+        }
+    }
+
+    void set_volume(float percent) {
+        const int value = std::clamp(static_cast<int>(percent), 0, 100);
+        volume_bar_->setValue(value);
+    }
+
+    void set_network_status(bool reachable) {
+        no_network_label_->setVisible(!reachable);
+    }
+
+    void set_rate_limited(bool rate_limited) {
+        rate_limited_label_->setVisible(rate_limited);
+    }
+
+    void set_result(const QString &song_name, const QString &album_name, const QByteArray &cover_image) {
+        results_group_->setVisible(true);
+        result_title_->setText(song_name);
+        result_title_->setToolTip(album_name);
+        search_result_button_->setEnabled(!song_name.isEmpty());
+
+        QPixmap pixmap;
+        if (!cover_image.isEmpty() && pixmap.loadFromData(cover_image)) {
+            result_cover_->setPixmap(pixmap.scaled(160, 160, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+            result_cover_->setVisible(true);
+        } else {
+            result_cover_->clear();
+            result_cover_->setVisible(false);
+        }
+    }
+
+    void set_history(const std::vector<TableRecord> &records) {
+        history_records_ = records;
+        fill_table(history_table_, history_records_);
+    }
+
+    void set_favorites(const std::vector<TableRecord> &records) {
+        favorite_records_ = records;
+        fill_table(favorites_table_, favorite_records_);
+    }
+
+    void set_debug_log(const QString &log_text) {
+        debug_log_ = log_text;
+    }
+
+    void alert(const QString &title, const QString &body) {
+        QMessageBox::warning(this, title, body);
+    }
+
+    void notify(const QString &title, const QString &body) {
+        if (tray_icon_ && tray_icon_->isVisible()) {
+            tray_icon_->showMessage(title, body, QSystemTrayIcon::Information, 8000);
+        }
+    }
+
+protected:
+    void closeEvent(QCloseEvent *event) override {
+        if (systray_enabled_ && tray_icon_ && QSystemTrayIcon::isSystemTrayAvailable()) {
+            hide();
+            event->ignore();
+            return;
+        }
+        QMainWindow::closeEvent(event);
+    }
+
+private:
+    void build_ui(const SongRecQtOptions &options) {
+        auto *main_tabs = new QTabWidget(this);
+        main_tabs->addTab(build_recognition_page(), gt("Recognize"));
+        main_tabs->addTab(build_favorites_page(), gt("Favorites"));
+        main_tabs->addTab(build_settings_page(options), gt("Settings"));
+        setCentralWidget(main_tabs);
+
+        auto *toolbar = addToolBar(gt("Main"));
+        toolbar->setMovable(false);
+
+        auto *open_action = toolbar->addAction(gt("Recognize from file"));
+        open_action->setShortcut(QKeySequence::Open);
+        connect(open_action, &QAction::triggered, this, [this]() { pick_file(); });
+
+        auto *preferences_action = toolbar->addAction(gt("Preferences..."));
+        preferences_action->setShortcut(QKeySequence::Preferences);
+        connect(preferences_action, &QAction::triggered, this, [main_tabs]() { main_tabs->setCurrentIndex(2); });
+
+        auto *menu_button = new QToolButton(this);
+        menu_button->setText(QStringLiteral("..."));
+        menu_button->setPopupMode(QToolButton::InstantPopup);
+        auto *menu = new QMenu(menu_button);
+        menu->addAction(gt("Export to CSV"), this, [this]() { open_local_file(history_csv_path_); });
+        menu->addAction(gt("About..."), this, [this]() { show_about_dialog(); });
+        menu_button->setMenu(menu);
+        toolbar->addWidget(menu_button);
+
+        auto *quit_action = new QAction(this);
+        quit_action->setShortcut(QKeySequence::Quit);
+        addAction(quit_action);
+        connect(quit_action, &QAction::triggered, qApp, &QApplication::quit);
+    }
+
+    QWidget *build_recognition_page() {
+        auto *page = new QWidget(this);
+        auto *layout = new QHBoxLayout(page);
+        layout->setContentsMargins(14, 14, 14, 14);
+        layout->setSpacing(14);
+
+        auto *left_column = new QWidget(page);
+        auto *left_layout = new QVBoxLayout(left_column);
+        left_layout->setContentsMargins(0, 0, 0, 0);
+        left_layout->setSpacing(14);
+
+        auto *recognize_group = new QGroupBox(gt("Recognize songs"), left_column);
+        auto *recognize_layout = new QGridLayout(recognize_group);
+        recognize_file_button_ = new QPushButton(gt("Pick a file..."), recognize_group);
+        connect(recognize_file_button_, &QPushButton::clicked, this, [this]() { pick_file(); });
+        busy_bar_ = new QProgressBar(recognize_group);
+        busy_bar_->setRange(0, 0);
+        busy_bar_->setVisible(false);
+        microphone_check_ = new QCheckBox(gt("Recognize from microphone"), recognize_group);
+        loopback_check_ = new QCheckBox(gt("Recognize from my speakers"), recognize_group);
+        no_network_label_ = new QLabel(gt("Shazam servers are not reachable, are you connected?"), recognize_group);
+        rate_limited_label_ = new QLabel(gt("ERROR: Your IP has been rate-limited"), recognize_group);
+        no_network_label_->setStyleSheet(QStringLiteral("color: #8a6d00; font-weight: 600;"));
+        rate_limited_label_->setStyleSheet(QStringLiteral("color: #8a6d00; font-weight: 700;"));
+        no_network_label_->setVisible(false);
+        rate_limited_label_->setVisible(false);
+
+        recognize_layout->addWidget(new QLabel(gt("Recognize from file"), recognize_group), 0, 0);
+        recognize_layout->addWidget(recognize_file_button_, 0, 1);
+        recognize_layout->addWidget(busy_bar_, 1, 0, 1, 2);
+        recognize_layout->addWidget(microphone_check_, 2, 0, 1, 2);
+        recognize_layout->addWidget(loopback_check_, 3, 0, 1, 2);
+        recognize_layout->addWidget(no_network_label_, 4, 0, 1, 2);
+        recognize_layout->addWidget(rate_limited_label_, 5, 0, 1, 2);
+
+        connect(microphone_check_, &QCheckBox::toggled, this, [this](bool checked) {
+            if (checked) {
+                set_recording_mode(RecordingMicrophone);
+                emit_recording_mode_changed(RecordingMicrophone);
+            } else if (!loopback_check_->isChecked()) {
+                set_recording_mode(RecordingOff);
+                emit_recording_mode_changed(RecordingOff);
+            }
+        });
+        connect(loopback_check_, &QCheckBox::toggled, this, [this](bool checked) {
+            if (checked) {
+                set_recording_mode(RecordingLoopback);
+                emit_recording_mode_changed(RecordingLoopback);
+            } else if (!microphone_check_->isChecked()) {
+                set_recording_mode(RecordingOff);
+                emit_recording_mode_changed(RecordingOff);
+            }
+        });
+
+        results_group_ = new QGroupBox(gt("Recognition results"), left_column);
+        auto *results_layout = new QVBoxLayout(results_group_);
+        result_title_ = new QLabel(QStringLiteral("Artist - Song name"), results_group_);
+        result_title_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        result_title_->setStyleSheet(QStringLiteral("font-weight: 700;"));
+        result_cover_ = new QLabel(results_group_);
+        result_cover_->setAlignment(Qt::AlignHCenter);
+        search_result_button_ = new QPushButton(gt("Search on YouTube"), results_group_);
+        search_result_button_->setEnabled(false);
+        connect(search_result_button_, &QPushButton::clicked, this, [this]() {
+            open_youtube_search(result_title_->text());
+        });
+        results_layout->addWidget(result_title_);
+        results_layout->addWidget(result_cover_);
+        results_layout->addWidget(search_result_button_);
+        results_group_->setVisible(false);
+
+        left_layout->addWidget(recognize_group);
+        left_layout->addWidget(results_group_);
+        left_layout->addStretch(1);
+
+        auto *right_column = new QWidget(page);
+        auto *right_layout = new QVBoxLayout(right_column);
+        right_layout->setContentsMargins(0, 0, 0, 0);
+        right_layout->setSpacing(14);
+
+        audio_input_group_ = new QGroupBox(gt("Audio input"), right_column);
+        auto *audio_layout = new QGridLayout(audio_input_group_);
+        device_combo_ = new QComboBox(audio_input_group_);
+        auto *refresh_button = new QPushButton(gt("Refresh available devices"), audio_input_group_);
+        volume_label_ = new QLabel(gt("Volume:"), audio_input_group_);
+        volume_bar_ = new QProgressBar(audio_input_group_);
+        volume_bar_->setRange(0, 100);
+        audio_layout->addWidget(new QLabel(gt("Device"), audio_input_group_), 0, 0);
+        audio_layout->addWidget(device_combo_, 0, 1);
+        audio_layout->addWidget(refresh_button, 0, 2);
+        audio_layout->addWidget(volume_label_, 1, 0);
+        audio_layout->addWidget(volume_bar_, 1, 1, 1, 2);
+        audio_input_group_->setVisible(false);
+        connect(refresh_button, &QPushButton::clicked, this, [this]() {
+            if (callbacks_.refresh_devices) {
+                callbacks_.refresh_devices(callbacks_.userdata);
+            }
+        });
+        connect(device_combo_, &QComboBox::currentIndexChanged, this, [this](int index) {
+            if (callbacks_.device_selected && index >= 0) {
+                callbacks_.device_selected(callbacks_.userdata, index);
+            }
+        });
+
+        auto *history_group = new QGroupBox(gt("Recognition history"), right_column);
+        auto *history_layout = new QVBoxLayout(history_group);
+        history_table_ = build_table(history_group);
+        connect_history_menu(history_table_);
+        auto *history_buttons = new QHBoxLayout();
+        auto *export_button = new QPushButton(gt("Export to CSV"), history_group);
+        auto *wipe_button = new QPushButton(gt("Delete history"), history_group);
+        history_buttons->addWidget(export_button);
+        history_buttons->addWidget(wipe_button);
+        history_buttons->addStretch(1);
+        connect(export_button, &QPushButton::clicked, this, [this]() { open_local_file(history_csv_path_); });
+        connect(wipe_button, &QPushButton::clicked, this, [this]() {
+            if (QMessageBox::question(this, QStringLiteral("SongRec"), gt("Are you sure you want to wipe history?")) == QMessageBox::Yes) {
+                if (callbacks_.wipe_history) {
+                    callbacks_.wipe_history(callbacks_.userdata);
+                }
+            }
+        });
+        history_layout->addWidget(history_table_);
+        history_layout->addLayout(history_buttons);
+
+        right_layout->addWidget(audio_input_group_);
+        right_layout->addWidget(history_group, 1);
+
+        auto *splitter = new QSplitter(Qt::Horizontal, page);
+        splitter->addWidget(left_column);
+        splitter->addWidget(right_column);
+        splitter->setStretchFactor(0, 1);
+        splitter->setStretchFactor(1, 1);
+        layout->addWidget(splitter);
+
+        return page;
+    }
+
+    QWidget *build_favorites_page() {
+        auto *page = new QWidget(this);
+        auto *layout = new QVBoxLayout(page);
+        layout->setContentsMargins(14, 14, 14, 14);
+        favorites_table_ = build_table(page);
+        connect_favorites_menu(favorites_table_);
+        auto *buttons = new QHBoxLayout();
+        auto *export_button = new QPushButton(gt("Export to CSV"), page);
+        connect(export_button, &QPushButton::clicked, this, [this]() { open_local_file(favorites_csv_path_); });
+        buttons->addWidget(export_button);
+        buttons->addStretch(1);
+        layout->addWidget(favorites_table_);
+        layout->addLayout(buttons);
+        return page;
+    }
+
+    QWidget *build_settings_page(const SongRecQtOptions &options) {
+        auto *scroll = new QScrollArea(this);
+        scroll->setWidgetResizable(true);
+        auto *page = new QWidget(scroll);
+        auto *layout = new QVBoxLayout(page);
+        layout->setContentsMargins(14, 14, 14, 14);
+        layout->setSpacing(14);
+
+        auto *general_group = new QGroupBox(gt("General preferences"), page);
+        auto *general_layout = new QVBoxLayout(general_group);
+        auto *notifications = new QCheckBox(gt("Show notifications"), general_group);
+        notifications->setToolTip(gt("Notify when a new song is recognized or network error is encountered"));
+        notifications->setChecked(options.notifications_enabled != 0);
+        auto *mpris = new QCheckBox(gt("Enable MPRIS"), general_group);
+        mpris->setToolTip(gt("MPRIS will display information about recognized songs in places like the GNOME or KDE control panel"));
+        mpris->setChecked(options.mpris_enabled != 0);
+        mpris->setVisible(options.mpris_available != 0);
+        auto *systray = new QCheckBox(gt("Minimize to system tray"), general_group);
+        systray->setToolTip(gt("When closing the window, minimize to system tray using Qt instead of closing the app."));
+        systray->setChecked(options.systray_enabled != 0);
+        auto *no_duplicates = new QCheckBox(gt("No duplicates in history"), general_group);
+        no_duplicates->setToolTip(gt("Bump a song to the top of the history list and remove the former entry when the same song is detected multiple times"));
+        no_duplicates->setChecked(options.no_duplicates_enabled != 0);
+        general_layout->addWidget(notifications);
+        general_layout->addWidget(mpris);
+        general_layout->addWidget(systray);
+        general_layout->addWidget(no_duplicates);
+
+        connect(notifications, &QCheckBox::toggled, this, [this](bool value) {
+            emit_bool_preference(BoolPreferenceNotifications, value);
+        });
+        connect(mpris, &QCheckBox::toggled, this, [this](bool value) {
+            emit_bool_preference(BoolPreferenceMpris, value);
+        });
+        connect(systray, &QCheckBox::toggled, this, [this](bool value) {
+            set_systray_enabled(value);
+            emit_bool_preference(BoolPreferenceSystray, value);
+        });
+        connect(no_duplicates, &QCheckBox::toggled, this, [this](bool value) {
+            emit_bool_preference(BoolPreferenceNoDuplicates, value);
+        });
+
+        auto *network_group = new QGroupBox(gt("Network preferences"), page);
+        auto *network_layout = new QFormLayout(network_group);
+        auto *interval = new QSpinBox(network_group);
+        interval->setRange(1, 513);
+        interval->setValue(static_cast<int>(options.request_interval_secs));
+        auto *buffer = new QSpinBox(network_group);
+        buffer->setRange(1, 513);
+        buffer->setValue(static_cast<int>(options.buffer_size_secs));
+        network_layout->addRow(gt("Shazam interval between requests in seconds"), interval);
+        network_layout->addRow(gt("Shazam buffer size in seconds"), buffer);
+        connect(interval, qOverload<int>(&QSpinBox::valueChanged), this, [this](int value) {
+            emit_u64_preference(U64PreferenceRequestInterval, static_cast<uint64_t>(value));
+        });
+        connect(buffer, qOverload<int>(&QSpinBox::valueChanged), this, [this](int value) {
+            emit_u64_preference(U64PreferenceBufferSize, static_cast<uint64_t>(value));
+        });
+
+        layout->addWidget(general_group);
+        layout->addWidget(network_group);
+        layout->addStretch(1);
+        scroll->setWidget(page);
+        return scroll;
+    }
+
+    QTableWidget *build_table(QWidget *parent) {
+        auto *table = new QTableWidget(0, 3, parent);
+        table->setHorizontalHeaderLabels({gt("Song name"), gt("Album"), gt("Recognition date")});
+        table->horizontalHeader()->setStretchLastSection(true);
+        table->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
+        table->setSelectionBehavior(QAbstractItemView::SelectRows);
+        table->setSelectionMode(QAbstractItemView::SingleSelection);
+        table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+        table->setAlternatingRowColors(true);
+        table->setContextMenuPolicy(Qt::CustomContextMenu);
+        table->verticalHeader()->setVisible(false);
+        return table;
+    }
+
+    void fill_table(QTableWidget *table, const std::vector<TableRecord> &records) {
+        QSignalBlocker blocker(table);
+        table->setRowCount(static_cast<int>(records.size()));
+        for (int row = 0; row < static_cast<int>(records.size()); ++row) {
+            const TableRecord &record = records[static_cast<size_t>(row)];
+            table->setItem(row, 0, new QTableWidgetItem(record.song_name));
+            table->setItem(row, 1, new QTableWidgetItem(record.album));
+            table->setItem(row, 2, new QTableWidgetItem(record.recognition_date));
+        }
+        table->resizeColumnsToContents();
+        table->horizontalHeader()->setStretchLastSection(true);
+    }
+
+    void connect_history_menu(QTableWidget *table) {
+        connect(table, &QTableWidget::customContextMenuRequested, this, [this, table](const QPoint &pos) {
+            const int row = context_row(table, pos);
+            if (row < 0 || row >= static_cast<int>(history_records_.size())) {
+                return;
+            }
+
+            QMenu menu(table);
+            add_common_record_actions(menu, history_records_[static_cast<size_t>(row)]);
+            menu.addSeparator();
+            menu.addAction(gt("Add to Favorites"), this, [this, row]() {
+                if (callbacks_.add_favorite) {
+                    callbacks_.add_favorite(callbacks_.userdata, row);
+                }
+            });
+            menu.addAction(gt("Delete from History"), this, [this, row]() {
+                if (callbacks_.remove_history) {
+                    callbacks_.remove_history(callbacks_.userdata, row);
+                }
+            });
+            menu.exec(table->viewport()->mapToGlobal(pos));
+        });
+    }
+
+    void connect_favorites_menu(QTableWidget *table) {
+        connect(table, &QTableWidget::customContextMenuRequested, this, [this, table](const QPoint &pos) {
+            const int row = context_row(table, pos);
+            if (row < 0 || row >= static_cast<int>(favorite_records_.size())) {
+                return;
+            }
+
+            QMenu menu(table);
+            add_common_record_actions(menu, favorite_records_[static_cast<size_t>(row)]);
+            menu.addSeparator();
+            menu.addAction(gt("Remove from Favorites"), this, [this, row]() {
+                if (callbacks_.remove_favorite) {
+                    callbacks_.remove_favorite(callbacks_.userdata, row);
+                }
+            });
+            menu.exec(table->viewport()->mapToGlobal(pos));
+        });
+    }
+
+    int context_row(QTableWidget *table, const QPoint &pos) {
+        int row = table->rowAt(pos.y());
+        if (row < 0) {
+            row = table->currentRow();
+        }
+        if (row >= 0) {
+            table->selectRow(row);
+        }
+        return row;
+    }
+
+    void add_common_record_actions(QMenu &menu, const TableRecord &record) {
+        menu.addAction(gt("Copy artist and track"), this, [record]() { copy_text(record.song_name); });
+        menu.addAction(gt("Copy artist"), this, [record]() { copy_text(artist_part(record.song_name)); });
+        menu.addAction(gt("Copy track name"), this, [record]() { copy_text(track_part(record.song_name)); });
+        menu.addAction(gt("Copy album"), this, [record]() { copy_text(record.album); });
+        menu.addSeparator();
+        menu.addAction(gt("Search on YouTube"), this, [record]() { open_youtube_search(record.song_name); });
+    }
+
+    void pick_file() {
+        const QString path = QFileDialog::getOpenFileName(this, gt("Select a file to recognize"));
+        if (!path.isEmpty() && callbacks_.recognize_file) {
+            callbacks_.recognize_file(callbacks_.userdata, path.toUtf8().constData());
+        }
+    }
+
+    static void open_youtube_search(const QString &query_string) {
+        QUrl url(QStringLiteral("https://www.youtube.com/results"));
+        QUrlQuery query;
+        query.addQueryItem(QStringLiteral("search_query"), query_string);
+        url.setQuery(query);
+        QDesktopServices::openUrl(url);
+    }
+
+    static void open_local_file(const QString &path) {
+        if (!path.isEmpty()) {
+            QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+        }
+    }
+
+    void show_about_dialog() {
+        auto *dialog = new QDialog(this);
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        dialog->setWindowTitle(gt("About..."));
+        dialog->resize(680, 460);
+
+        auto *layout = new QVBoxLayout(dialog);
+        auto *title = new QLabel(QStringLiteral("<h2>SongRec</h2>"), dialog);
+        auto *details = new QLabel(
+            QStringLiteral("Version %1<br/>Marin Moulinier - Fossplant.re<br/>"
+                           "<a href=\"https://songrec.fossplant.re/\">https://songrec.fossplant.re/</a>")
+                .arg(version_),
+            dialog
+        );
+        details->setOpenExternalLinks(true);
+
+        auto *debug = new QTextEdit(dialog);
+        debug->setReadOnly(true);
+        debug->setPlainText(debug_log_);
+
+        auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, dialog);
+        connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::close);
+
+        layout->addWidget(title);
+        layout->addWidget(details);
+        layout->addWidget(new QLabel(gt("Debug information"), dialog));
+        layout->addWidget(debug, 1);
+        layout->addWidget(buttons);
+        dialog->show();
+    }
+
+    void build_tray() {
+        if (!QSystemTrayIcon::isSystemTrayAvailable()) {
+            return;
+        }
+
+        tray_icon_ = new QSystemTrayIcon(this);
+        if (!icon_path_.isEmpty()) {
+            tray_icon_->setIcon(QIcon(icon_path_));
+        } else {
+            tray_icon_->setIcon(windowIcon());
+        }
+        tray_icon_->setToolTip(QStringLiteral("SongRec"));
+
+        auto *menu = new QMenu(this);
+        menu->addAction(gt("Show window"), this, [this]() {
+            show();
+            raise();
+            activateWindow();
+        });
+        menu->addAction(gt("Quit"), qApp, &QApplication::quit);
+        tray_icon_->setContextMenu(menu);
+
+        connect(tray_icon_, &QSystemTrayIcon::activated, this, [this](QSystemTrayIcon::ActivationReason reason) {
+            if (reason == QSystemTrayIcon::Trigger || reason == QSystemTrayIcon::DoubleClick) {
+                show();
+                raise();
+                activateWindow();
+            }
+        });
+    }
+
+    void set_systray_enabled(bool enabled) {
+        systray_enabled_ = enabled;
+        if (tray_icon_) {
+            tray_icon_->setVisible(enabled);
+        }
+    }
+
+    void emit_recording_mode_changed(int mode) {
+        if (callbacks_.recording_mode_changed) {
+            callbacks_.recording_mode_changed(callbacks_.userdata, mode);
+        }
+    }
+
+    void emit_bool_preference(int key, bool value) {
+        if (callbacks_.update_bool_preference) {
+            callbacks_.update_bool_preference(callbacks_.userdata, key, value ? 1 : 0);
+        }
+    }
+
+    void emit_u64_preference(int key, uint64_t value) {
+        if (callbacks_.update_u64_preference) {
+            callbacks_.update_u64_preference(callbacks_.userdata, key, value);
+        }
+    }
+
+    SongRecQtCallbacks callbacks_{};
+    QString icon_path_;
+    QString history_csv_path_;
+    QString favorites_csv_path_;
+    QString version_;
+    QString debug_log_;
+    bool systray_enabled_ = false;
+    int recording_mode_ = RecordingOff;
+    std::vector<DeviceRecord> devices_;
+    std::vector<TableRecord> history_records_;
+    std::vector<TableRecord> favorite_records_;
+
+    QPushButton *recognize_file_button_ = nullptr;
+    QProgressBar *busy_bar_ = nullptr;
+    QCheckBox *microphone_check_ = nullptr;
+    QCheckBox *loopback_check_ = nullptr;
+    QLabel *no_network_label_ = nullptr;
+    QLabel *rate_limited_label_ = nullptr;
+    QGroupBox *results_group_ = nullptr;
+    QLabel *result_title_ = nullptr;
+    QLabel *result_cover_ = nullptr;
+    QPushButton *search_result_button_ = nullptr;
+    QGroupBox *audio_input_group_ = nullptr;
+    QComboBox *device_combo_ = nullptr;
+    QLabel *volume_label_ = nullptr;
+    QProgressBar *volume_bar_ = nullptr;
+    QTableWidget *history_table_ = nullptr;
+    QTableWidget *favorites_table_ = nullptr;
+    QSystemTrayIcon *tray_icon_ = nullptr;
+};
+
+SongRecWindow *g_window = nullptr;
+
+template <typename Func>
+void run_on_window(Func func) {
+    SongRecWindow *window = g_window;
+    if (!window) {
+        return;
+    }
+    QMetaObject::invokeMethod(
+        window,
+        [window, func]() {
+            if (g_window == window) {
+                func(window);
+            }
+        },
+        Qt::QueuedConnection
+    );
+}
+
+std::vector<DeviceRecord> copy_devices(const SongRecQtDevice *devices, size_t count) {
+    std::vector<DeviceRecord> copied;
+    copied.reserve(count);
+    for (size_t i = 0; i < count; ++i) {
+        copied.push_back(DeviceRecord{
+            from_cstr(devices[i].display_name),
+            from_cstr(devices[i].inner_name),
+            devices[i].is_monitor != 0,
+        });
+    }
+    return copied;
+}
+
+std::vector<TableRecord> copy_records(const SongRecQtRecord *records, size_t count) {
+    std::vector<TableRecord> copied;
+    copied.reserve(count);
+    for (size_t i = 0; i < count; ++i) {
+        copied.push_back(TableRecord{
+            from_cstr(records[i].song_name),
+            from_cstr(records[i].album),
+            from_cstr(records[i].track_key),
+            from_cstr(records[i].release_year),
+            from_cstr(records[i].genre),
+            from_cstr(records[i].recognition_date),
+        });
+    }
+    return copied;
+}
+
+} // namespace
+
+extern "C" int32_t songrec_qt_run(SongRecQtCallbacks callbacks, SongRecQtOptions options) {
+    int argc = 1;
+    char app_name[] = "songrec";
+    char *argv[] = {app_name, nullptr};
+
+    QApplication application(argc, argv);
+    QApplication::setApplicationName(QStringLiteral("SongRec"));
+    QApplication::setOrganizationName(QStringLiteral("Fossplant"));
+    QApplication::setQuitOnLastWindowClosed(true);
+
+    SongRecWindow window(callbacks, options);
+    g_window = &window;
+    window.emit_ready();
+    window.show();
+    const int result = application.exec();
+    g_window = nullptr;
+    return result;
+}
+
+extern "C" void songrec_qt_quit() {
+    QMetaObject::invokeMethod(qApp, []() { QApplication::quit(); }, Qt::QueuedConnection);
+}
+
+extern "C" void songrec_qt_show_window() {
+    run_on_window([](SongRecWindow *window) {
+        window->show();
+        window->raise();
+        window->activateWindow();
+    });
+}
+
+extern "C" void songrec_qt_set_busy(int32_t busy) {
+    run_on_window([busy](SongRecWindow *window) { window->set_busy(busy != 0); });
+}
+
+extern "C" void songrec_qt_set_devices(
+    const SongRecQtDevice *devices,
+    size_t count,
+    int32_t selected_index,
+    int32_t recording_mode
+) {
+    auto copied = std::make_shared<std::vector<DeviceRecord>>(copy_devices(devices, count));
+    run_on_window([copied, selected_index, recording_mode](SongRecWindow *window) {
+        window->set_devices(*copied, selected_index, recording_mode);
+    });
+}
+
+extern "C" void songrec_qt_set_recording_mode(int32_t recording_mode) {
+    run_on_window([recording_mode](SongRecWindow *window) { window->set_recording_mode(recording_mode); });
+}
+
+extern "C" void songrec_qt_set_volume(float percent) {
+    run_on_window([percent](SongRecWindow *window) { window->set_volume(percent); });
+}
+
+extern "C" void songrec_qt_set_network_status(int32_t reachable) {
+    run_on_window([reachable](SongRecWindow *window) { window->set_network_status(reachable != 0); });
+}
+
+extern "C" void songrec_qt_set_rate_limited(int32_t rate_limited) {
+    run_on_window([rate_limited](SongRecWindow *window) { window->set_rate_limited(rate_limited != 0); });
+}
+
+extern "C" void songrec_qt_set_result(
+    const char *song_name,
+    const char *album_name,
+    const uint8_t *cover_image,
+    size_t cover_image_len
+) {
+    const QString copied_song_name = from_cstr(song_name);
+    const QString copied_album_name = from_cstr(album_name);
+    QByteArray copied_cover;
+    if (cover_image && cover_image_len > 0) {
+        copied_cover = QByteArray(
+            reinterpret_cast<const char *>(cover_image),
+            static_cast<qsizetype>(cover_image_len)
+        );
+    }
+    run_on_window([copied_song_name, copied_album_name, copied_cover](SongRecWindow *window) {
+        window->set_result(copied_song_name, copied_album_name, copied_cover);
+    });
+}
+
+extern "C" void songrec_qt_set_history(const SongRecQtRecord *records, size_t count) {
+    auto copied = std::make_shared<std::vector<TableRecord>>(copy_records(records, count));
+    run_on_window([copied](SongRecWindow *window) { window->set_history(*copied); });
+}
+
+extern "C" void songrec_qt_set_favorites(const SongRecQtRecord *records, size_t count) {
+    auto copied = std::make_shared<std::vector<TableRecord>>(copy_records(records, count));
+    run_on_window([copied](SongRecWindow *window) { window->set_favorites(*copied); });
+}
+
+extern "C" void songrec_qt_set_debug_log(const char *log_text) {
+    const QString copied_log = from_cstr(log_text);
+    run_on_window([copied_log](SongRecWindow *window) { window->set_debug_log(copied_log); });
+}
+
+extern "C" void songrec_qt_alert(const char *title, const char *body) {
+    const QString copied_title = from_cstr(title);
+    const QString copied_body = from_cstr(body);
+    run_on_window([copied_title, copied_body](SongRecWindow *window) { window->alert(copied_title, copied_body); });
+}
+
+extern "C" void songrec_qt_notify(const char *title, const char *body) {
+    const QString copied_title = from_cstr(title);
+    const QString copied_body = from_cstr(body);
+    run_on_window([copied_title, copied_body](SongRecWindow *window) { window->notify(copied_title, copied_body); });
+}

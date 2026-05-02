@@ -141,7 +141,8 @@ pub fn microphone_thread(
                                     // source outputs now
                                     let microphone_tx = microphone_tx.clone();
                                     let device_name = device_name.clone();
-                                    glib::source::timeout_add_once(std::time::Duration::from_millis(50), move || {
+                                    std::thread::spawn(move || {
+                                        std::thread::sleep(std::time::Duration::from_millis(50));
                                         microphone_tx
                                             .try_send(MicrophoneMessage::MicrophoneRecordSetDevice(
                                                 device_name
@@ -182,7 +183,8 @@ pub fn microphone_thread(
                                         // source outputs now
                                         let microphone_tx = microphone_tx.clone();
                                         let device_name = device_name.clone();
-                                        glib::source::timeout_add_once(std::time::Duration::from_millis(50), move || {
+                                        std::thread::spawn(move || {
+                                            std::thread::sleep(std::time::Duration::from_millis(50));
                                             microphone_tx
                                                 .try_send(MicrophoneMessage::MicrophoneRecordSetDevice(
                                                     device_name

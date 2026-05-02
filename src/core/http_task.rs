@@ -104,7 +104,7 @@ pub async fn http_task(
     session.set_idle_timeout(2);
 
     while let Ok(message) = http_rx.recv().await {
-        // XX USE SOUP3 CF. https://github.com/marin-m/SongRec/issues/223
+        // XX USE SOUP3 CF. https://github.com/awsms/SongRec/issues/223
         match message {
             HTTPMessage::RecognizeSignature(signature) => {
                 match try_recognize_song(&session, *signature).await {

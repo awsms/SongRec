@@ -70,12 +70,12 @@
     <display_length compare="ge">360</display_length>
     <internet>always</internet>
   </recommends>
-  <url type="bugtracker">https://github.com/marin-m/SongRec/issues</url>
+  <url type="bugtracker">https://github.com/awsms/SongRec/issues</url>
   <url type="homepage">https://songrec.fossplant.re/</url>
   <url type="contact">https://matrix.to/#/#songrec:matrix.org</url>
-  <url type="faq">https://github.com/marin-m/SongRec#readme</url>
-  <url type="translate">https://github.com/marin-m/SongRec/tree/main/translations#readme</url>
-  <url type="vcs-browser">https://github.com/marin-m/SongRec</url>
+  <url type="faq">https://github.com/awsms/SongRec#readme</url>
+  <url type="translate">https://github.com/awsms/SongRec/tree/main/translations#readme</url>
+  <url type="vcs-browser">https://github.com/awsms/SongRec</url>
   <!--
 Open Age Rating Service
 https://hughsie.github.io/oars/index.html

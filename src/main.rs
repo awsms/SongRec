@@ -28,12 +28,8 @@ mod core {
 
 #[cfg(feature = "gui")]
 mod gui {
+    pub mod history_store;
     pub mod main_window;
-    pub mod song_history_interface;
-
-    pub mod context_menu;
-    pub mod history_entry;
-    pub mod listed_device;
 }
 
 mod utils {
@@ -45,9 +41,6 @@ mod utils {
 mod plugins {
     #[cfg(feature = "ffmpeg")]
     pub mod ffmpeg_wrapper;
-    #[cfg(feature = "gui")]
-    #[cfg(target_os = "linux")]
-    pub mod ksni;
     #[cfg(all(target_os = "linux", feature = "mpris"))]
     pub mod mpris_player;
 }
